@@ -8,15 +8,13 @@ import { errorMessage } from "./errors.js";
 import { catalogPath, FilamentCatalog } from "./filamentCatalog.js";
 import {
   type CatalogApi,
-  FILL_FROM_DAY,
-  FILL_RESERVE,
   filamentName,
   filamentRecord,
   localRecord,
-  monthEndFill,
   type RecordResult,
   searchOnline,
 } from "./filamentCatalogSync.js";
+import { loadFilamentDb } from "./filamentDb.js";
 import {
   FilamentProfilesError,
   type TdfpFilament,
@@ -55,7 +53,7 @@ counts them and keeps what it read in a local catalog.
                    (bambu-hando 3dfp import --help)
   filament <id>    A filament's full record: one call the first time, then from the catalog
   search <words>   Filaments in the catalog (no call); --online searches 3DFilamentProfiles (one call)
-  fill             From the ${FILL_FROM_DAY}th (UTC), spend the month's leftover calls filling the catalog
+  fill             Moved to filament-db: run \`filament-db 3dfp fill\` instead
   catalog          What the catalog holds (no call)
 
 Options:
@@ -64,8 +62,6 @@ Options:
   --online           search: ask 3DFilamentProfiles (one call) and keep the results
   --brand <key>      search: only this brand key (e.g. sunlu)
   --material <key>   search: only this material key (e.g. petg)
-  --now              fill: start before the ${FILL_FROM_DAY}th
-  --reserve <n>      fill: calls to leave unspent (default ${FILL_RESERVE})
   --json             spools, filament: print snake_case JSON
   -h, --help         Show this help
 `;
@@ -76,14 +72,9 @@ const OPTIONS = {
   online: { type: "boolean", default: false },
   brand: { type: "string" },
   material: { type: "string" },
-  now: { type: "boolean", default: false },
-  reserve: { type: "string" },
   json: { type: "boolean", default: false },
   help: { type: "boolean", short: "h", default: false },
 } as const;
-
-/** Between calls of a fill, so hundreds of calls don't arrive at once. */
-const FILL_PAUSE_MS = 300;
 
 class TdfpUsageError extends Error {}
 
@@ -203,6 +194,7 @@ function recordLines(filament: TdfpFilamentDetail): string[] {
 function recordFooter(result: RecordResult, quota: QuotaState | null): string {
   if (result.fetched) return `Fetched just now (1 API call${quota ? quotaLeft(quota) : ""}).`;
   const fetched = result.entry.recordAt?.toISOString().slice(0, 10) ?? "?";
+  if (result.fromExport) return `From filament-db's export, fetched ${fetched} (no API call).`;
   if (!result.stale) return `From the catalog, fetched ${fetched} (no API call).`;
   return `From the catalog, fetched ${fetched} (${result.ageDays} days old; --refresh-stale fetches it again: 1 API call).`;
 }
@@ -217,11 +209,13 @@ async function filamentAction(
     throw new TdfpUsageError(
       "filament needs the filament's number, as in its 3DFilamentProfiles link",
     );
-  // No key or keyring needed when the catalog's copy will do.
+  // No key or keyring needed when the catalog's or filament-db's copy will do.
+  const exported = await loadFilamentDb();
+  if (exported.warning) io.stderr(`${exported.warning}\n`);
   const catalog = FilamentCatalog.open();
   let local: RecordResult | null;
   try {
-    local = localRecord(catalog, Number(idText), new Date(), { refreshStale });
+    local = localRecord(catalog, Number(idText), new Date(), { refreshStale }, exported.db);
   } finally {
     catalog.close();
   }
@@ -229,13 +223,14 @@ async function filamentAction(
   try {
     const result =
       local ?? (await filamentRecord(api as CatalogApi, Number(idText), { refreshStale }));
-    if (result.warning) io.stderr(`${result.warning}\n`);
+    if (result.warning && result.warning !== exported.warning) io.stderr(`${result.warning}\n`);
     const record = result.entry.record;
     if (!record) throw new Error(`filament ${idText} has no full record`);
     if (json) {
       const report = {
         filament: snakeKeys(record),
         fetched: result.fetched,
+        from_export: result.fromExport,
         stale: result.stale,
         age_days: result.ageDays,
         record_at: result.entry.recordAt?.toISOString() ?? null,
@@ -311,59 +306,8 @@ async function searchAction(
   }
 }
 
-function parseReserve(value: string | undefined): number {
-  if (value === undefined) return FILL_RESERVE;
-  if (!/^\d+$/.test(value)) throw new TdfpUsageError("--reserve must be a whole number of calls");
-  return Number(value);
-}
-
-async function fillAction(now: boolean, reserveText: string | undefined, io: Io): Promise<number> {
-  const reserve = parseReserve(reserveText);
-  const today = new Date();
-  if (!now && today.getUTCDate() < FILL_FROM_DAY) {
-    const start = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), FILL_FROM_DAY))
-      .toISOString()
-      .slice(0, 10);
-    io.stdout(`Nothing to do: the month-end fill starts on ${start} (UTC); --now fills now.\n`);
-    return 0;
-  }
-  const { client, ledger, account } = await connect();
-  const api: CatalogApi = { client, ledger, catalog: FilamentCatalog.open() };
-  try {
-    // The spools' filaments come first; any saved spool list will do, however old.
-    let calls = 0;
-    let owned: number[] = [];
-    try {
-      const cached = await mySpools(client, {
-        account,
-        maxAgeMs: Number.POSITIVE_INFINITY,
-        beforeFetch: () => ledger.ensure(1, reserve),
-      });
-      if (!cached.fromCache) calls += 1;
-      owned = [...new Set(cached.spools.map((spool) => spool.filamentId))];
-    } catch (err) {
-      if (!(err instanceof QuotaError)) throw err;
-    }
-    const pause = () => new Promise<void>((resolve) => setTimeout(resolve, FILL_PAUSE_MS));
-    const report = await monthEndFill(api, {
-      force: true,
-      reserve,
-      ownedFilamentIds: owned,
-      pause,
-      onSearch: (search) =>
-        io.stderr(
-          `${search.key}: ${plural(search.saved, "filament")}, ${plural(search.calls, "call")}\n`,
-        ),
-    });
-    const stats = api.catalog.stats();
-    io.stdout(
-      `Filled the catalog: ${plural(calls + report.calls, "API call")}, ${plural(report.records, "full record")}; ${plural(stats.filaments, "filament")} from ${plural(stats.brands, "brand")}. Stopped: ${report.reason}\n`,
-    );
-    return 0;
-  } finally {
-    api.catalog.close();
-  }
-}
+/** `3dfp fill` only says where the fill is: filament-db runs it, and timers that still call this get the message. */
+const FILL_MOVED = "the month-end fill moved to filament-db: run `filament-db 3dfp fill` instead";
 
 async function catalogAction(io: Io): Promise<number> {
   const catalog = FilamentCatalog.open();
@@ -411,9 +355,28 @@ async function spoolsAction(refresh: boolean, json: boolean, io: Io): Promise<nu
   return 0;
 }
 
+/**
+ * Whether the action is `fill`, wherever the fill's old flags (--now, --reserve <n>) put it. Checked before parsing,
+ * since those flags are unknown now and a timer may still pass them.
+ */
+function isFill(argv: string[]): boolean {
+  const rest = argv.filter(
+    (arg, i) =>
+      arg !== "--now" &&
+      !arg.startsWith("--reserve=") &&
+      arg !== "--reserve" &&
+      argv[i - 1] !== "--reserve",
+  );
+  return rest[0] === "fill";
+}
+
 export async function filamentProfilesCommand(argv: string[], io: Io): Promise<number> {
   if (argv[0] === "sync") return spoolSyncCommand(argv.slice(1), io);
   if (argv[0] === "import") return tdfpImportCommand(argv.slice(1), io);
+  if (isFill(argv)) {
+    io.stderr(`bambu-hando: error: ${FILL_MOVED}\n`);
+    return 2;
+  }
   try {
     // Before parsing: parseArgs quotes an unknown option, and a key typed there would be printed back.
     if (argv.some(holdsSecret)) throw new TdfpUsageError(KEY_ARGUMENT_ERROR);
@@ -442,7 +405,6 @@ export async function filamentProfilesCommand(argv: string[], io: Io): Promise<n
     }
     if (extra.length > 0) throw new TdfpUsageError(`unexpected argument after ${action}`);
     if (action === "spools") return await spoolsAction(values.refresh, values.json, io);
-    if (action === "fill") return await fillAction(values.now, values.reserve, io);
     if (action === "catalog") return await catalogAction(io);
     if (action === "usage") {
       const { ledger } = await connect();
