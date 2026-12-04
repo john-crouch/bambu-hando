@@ -41,6 +41,10 @@ npm run build
 npm link   # puts bambu-hando on your PATH
 ```
 
+### SpoolEase build of BambuStudio (Debian/Ubuntu)
+
+SpoolEase-BambuStudio releases only ship AppImages. `scripts/spoolease-bambustudio-deb.sh` builds the newest `*-SpoolEase.N` release from source with the repo's own `BuildLinux.sh` (checkout and build cache in `~/.cache/spoolease-bambu-studio`), packages it as `spoolease-bambu-studio` under `/opt`, and installs it with apt (sudo). Its menu entry, "Bambu Studio (SpoolEase)", starts it with `SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`: the statically linked OpenSSL otherwise looks for CA certificates in the build's own folder and HTTPS fails. It does nothing when that version is already installed; `--help` lists `--tag`, `--no-install`, `--skip-apt`, `--clean` and `--force`.
+
 ## Interactive TUI
 
 ```bash
