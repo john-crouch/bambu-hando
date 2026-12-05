@@ -14,16 +14,27 @@ export function syncLockPath(): string {
 /** Another run holds the lock: a setup error, nothing was planned or written. */
 export class SyncLockedError extends Error {
   constructor(
-    /** The holder's; null when runs kept taking the lock from under this one. */
+    /** The holder's; null when runs kept taking the lock from under this one, or one is starting. */
     readonly pid: number | null,
     path: string,
+    /** The lock is a new empty one: its run is creating it and hasn't written its pid yet. */
+    readonly starting = false,
   ) {
     const who = pid === null ? "" : ` (pid ${pid})`;
+    const doing = starting
+      ? "starting: try again in a moment"
+      : `running${who}: try again once it's done`;
     super(
-      `another bambu-hando sync or import is running${who}: try again once it's done (if no bambu-hando is running, delete ${tildePath(path)})`,
+      `another bambu-hando sync or import is ${doing} (if no bambu-hando is running, delete ${tildePath(path)})`,
     );
   }
 }
+
+/**
+ * How long an empty lock counts as held. Where the filesystem has no hard links, a lock is created empty and then
+ * written (placeExclusively); one still empty after this was left by a run that died in between.
+ */
+const EMPTY_LOCK_GRACE_MS = 10_000;
 
 /**
  * Runs in this process taking or holding the lock. A lock naming this process while no other run here takes or holds
@@ -59,9 +70,8 @@ const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EXDEV", "ENOSYS"]);
 /**
  * Puts `text` (the content of the file at `from`) at `path` unless a file is there already (EEXIST): a hard link of
  * `from`, so the file never exists without its text, or, where the filesystem has no hard links, a file created
- * exclusively and then written. That leaves a moment when it's empty, which another run would read as naming no
- * process; its rename-and-verify takeover then finds the text changed and backs off, unless it reads the moved file
- * before the write lands.
+ * exclusively and then written. That leaves a moment when it's empty: another run reading it then refuses, since an
+ * empty lock younger than EMPTY_LOCK_GRACE_MS counts as held.
  */
 async function placeExclusively(from: string, path: string, text: string): Promise<void> {
   try {
@@ -83,6 +93,8 @@ interface LockFile {
   text: string;
   dev: number;
   ino: number;
+  /** When it was last written (ms since the epoch). */
+  mtimeMs: number;
 }
 
 const sameFile = (a: { dev: number; ino: number }, b: { dev: number; ino: number }): boolean =>
@@ -98,8 +110,8 @@ async function readLock(path: string): Promise<LockFile | null> {
     throw err;
   }
   try {
-    const { dev, ino } = await file.stat();
-    return { text: await file.readFile("utf-8"), dev, ino };
+    const { dev, ino, mtimeMs } = await file.stat();
+    return { text: await file.readFile("utf-8"), dev, ino, mtimeMs };
   } finally {
     await file.close();
   }
@@ -177,6 +189,9 @@ async function acquire(path: string): Promise<void> {
       }
       const seen = await readLock(path);
       if (seen === null) continue;
+      // A run making it where there are no hard links: the pid comes right after.
+      if (seen.text.trim() === "" && Date.now() - seen.mtimeMs < EMPTY_LOCK_GRACE_MS)
+        throw new SyncLockedError(null, path, true);
       const holder = holderOf(seen.text);
       const leftover = holder === process.pid && inProcess === 1;
       if (holder !== null && !leftover && isAlive(holder)) throw new SyncLockedError(holder, path);
