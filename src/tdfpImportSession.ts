@@ -20,9 +20,11 @@ import {
 import { checkKey } from "./sync.js";
 import {
   type AppliedImport,
+  type DroppedItem,
   type ImportItem,
   type PreparedImport,
   prepareImport,
+  recheckImport,
 } from "./tdfpImport.js";
 
 /** What an import starts from: the account's 3DFP spools, the links kept for this console, and its spools. */
@@ -159,6 +161,23 @@ export async function prepareFromApi(
   } finally {
     catalog.close();
   }
+}
+
+/**
+ * An import prepared earlier (the TUI's review), checked again against the links and the console's spools as they
+ * are now: run under the sync lock, just before applying, since another run may have linked or made spools since.
+ */
+export async function recheckPrepared(
+  api: FilamentProfilesConnection,
+  target: SpoolEaseConnection,
+  prepared: PreparedImport,
+): Promise<{ prepared: PreparedImport; dropped: DroppedItem[] }> {
+  const client = new SpoolEaseClient(target);
+  // A wrong key reads as an empty list, which would hide a spool made since.
+  await checkKey(client);
+  const spoolease = await client.listSpools();
+  const { links } = await loadLinks(linksPath(), api.account, target.host);
+  return recheckImport(prepared, links, spoolease);
 }
 
 /**

@@ -2,7 +2,7 @@
 // ABOUTME: A file in the config folder holding the holder's pid: made exclusively, taken over when that process is gone.
 
 import { randomUUID } from "node:crypto";
-import { link, mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, open, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import { configDir, tildePath } from "./paths.js";
@@ -14,16 +14,27 @@ export function syncLockPath(): string {
 /** Another run holds the lock: a setup error, nothing was planned or written. */
 export class SyncLockedError extends Error {
   constructor(
-    /** The holder's; null when runs kept taking the lock from under this one. */
+    /** The holder's; null when runs kept taking the lock from under this one, or one is starting. */
     readonly pid: number | null,
     path: string,
+    /** The lock is a new empty one: its run is creating it and hasn't written its pid yet. */
+    readonly starting = false,
   ) {
     const who = pid === null ? "" : ` (pid ${pid})`;
+    const doing = starting
+      ? "starting: try again in a moment"
+      : `running${who}: try again once it's done`;
     super(
-      `another bambu-hando sync or import is running${who}: try again once it's done (if no bambu-hando is running, delete ${tildePath(path)})`,
+      `another bambu-hando sync or import is ${doing} (if no bambu-hando is running, delete ${tildePath(path)})`,
     );
   }
 }
+
+/**
+ * How long an empty lock counts as held. Where the filesystem has no hard links, a lock is created empty and then
+ * written (placeExclusively); one still empty after this was left by a run that died in between.
+ */
+const EMPTY_LOCK_GRACE_MS = 10_000;
 
 /**
  * Runs in this process taking or holding the lock. A lock naming this process while no other run here takes or holds
@@ -53,13 +64,56 @@ function isAlive(pid: number): boolean {
 const missing = (err: unknown) => (err as NodeJS.ErrnoException).code === "ENOENT";
 const ignore = () => {};
 
-/** The lock file's text; null when there's none. */
-async function readText(path: string): Promise<string | null> {
+/** What link() fails with where the filesystem has no hard links. */
+const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EXDEV", "ENOSYS"]);
+
+/**
+ * Puts `text` (the content of the file at `from`) at `path` unless a file is there already (EEXIST): a hard link of
+ * `from`, so the file never exists without its text, or, where the filesystem has no hard links, a file created
+ * exclusively and then written. That leaves a moment when it's empty: another run reading it then refuses, since an
+ * empty lock younger than EMPTY_LOCK_GRACE_MS counts as held.
+ */
+async function placeExclusively(from: string, path: string, text: string): Promise<void> {
   try {
-    return await readFile(path, "utf-8");
+    await link(from, path);
+    return;
+  } catch (err) {
+    if (!NO_HARD_LINKS.has((err as NodeJS.ErrnoException).code ?? "")) throw err;
+  }
+  const file = await open(path, "wx", 0o600);
+  try {
+    await file.writeFile(text, "utf-8");
+  } finally {
+    await file.close();
+  }
+}
+
+/** A lock file as read: its text, and which file it was (device and inode). */
+interface LockFile {
+  text: string;
+  dev: number;
+  ino: number;
+  /** When it was last written (ms since the epoch). */
+  mtimeMs: number;
+}
+
+const sameFile = (a: { dev: number; ino: number }, b: { dev: number; ino: number }): boolean =>
+  a.dev === b.dev && a.ino === b.ino;
+
+/** The lock file's text and identity, from one open file; null when there's none. */
+async function readLock(path: string): Promise<LockFile | null> {
+  let file: Awaited<ReturnType<typeof open>>;
+  try {
+    file = await open(path, "r");
   } catch (err) {
     if (missing(err)) return null;
     throw err;
+  }
+  try {
+    const { dev, ino, mtimeMs } = await file.stat();
+    return { text: await file.readFile("utf-8"), dev, ino, mtimeMs };
+  } finally {
+    await file.close();
   }
 }
 
@@ -80,10 +134,21 @@ async function sweep(path: string): Promise<void> {
 }
 
 /**
- * Takes a dead holder's lock (`seen` is what it held) by moving it aside: true when the moved file is still that
- * lock. When another run took it over meanwhile, its lock is put back and SyncLockedError names that run.
+ * Takes a dead holder's lock (`seen`, the file as read) by moving it aside: true when the moved file is still that
+ * lock, false to look again when it's gone or no longer that file. When another run took it over between the check
+ * and the move, its lock is put back and SyncLockedError names that run.
+ *
+ * What's left open: a run that takes the lock over and makes its own between this run's check and its move has its
+ * lock moved aside here; this run sees a file other than the one it read and puts it back, but for that moment the
+ * lock is missing and a third run starting then could take it too (put back fails, EEXIST, and both of those run).
  */
-async function takeOver(path: string, seen: string): Promise<boolean> {
+async function takeOver(path: string, seen: LockFile): Promise<boolean> {
+  try {
+    if (!sameFile(await stat(path), seen)) return false;
+  } catch (err) {
+    if (missing(err)) return false;
+    throw err;
+  }
   const aside = ownFile(path, "stale");
   try {
     await rename(path, aside);
@@ -92,11 +157,13 @@ async function takeOver(path: string, seen: string): Promise<boolean> {
     throw err;
   }
   try {
-    const moved = await readFile(aside, "utf-8");
-    if (moved === seen) return true;
+    const moved = await readLock(aside);
+    if (moved === null) return false;
+    // A rename keeps the inode; the text guards against an inode reused by a file made after the read.
+    if (sameFile(moved, seen) && moved.text === seen.text) return true;
     // EEXIST: yet another run holds it by now. Either way, this one leaves it be.
-    await link(aside, path).catch(ignore);
-    throw new SyncLockedError(holderOf(moved), path);
+    await placeExclusively(aside, path, moved.text).catch(ignore);
+    throw new SyncLockedError(holderOf(moved.text), path);
   } finally {
     await unlink(aside).catch(ignore);
   }
@@ -104,23 +171,28 @@ async function takeOver(path: string, seen: string): Promise<boolean> {
 
 /**
  * Makes the lock file holding this process's pid, or throws SyncLockedError while a live process holds it. The pid is
- * written to a file of its own first and hard-linked into place, so the lock never exists without its pid.
+ * written to a file of its own first and hard-linked into place, so the lock never exists without its pid (where the
+ * filesystem has no hard links, it's created exclusively instead: see placeExclusively).
  */
 async function acquire(path: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const mine = ownFile(path, "tmp");
-  await writeFile(mine, `${process.pid}\n`, { encoding: "utf-8", mode: 0o600 });
+  const text = `${process.pid}\n`;
+  await writeFile(mine, text, { encoding: "utf-8", mode: 0o600 });
   try {
     for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
       try {
-        await link(mine, path);
+        await placeExclusively(mine, path, text);
         return;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       }
-      const seen = await readText(path);
+      const seen = await readLock(path);
       if (seen === null) continue;
-      const holder = holderOf(seen);
+      // A run making it where there are no hard links: the pid comes right after.
+      if (seen.text.trim() === "" && Date.now() - seen.mtimeMs < EMPTY_LOCK_GRACE_MS)
+        throw new SyncLockedError(null, path, true);
+      const holder = holderOf(seen.text);
       const leftover = holder === process.pid && inProcess === 1;
       if (holder !== null && !leftover && isAlive(holder)) throw new SyncLockedError(holder, path);
       // The holder is gone, the lock is this process's leftover, or it names none: take it over, then clear what
@@ -139,8 +211,8 @@ async function acquire(path: string): Promise<void> {
  */
 async function release(path: string): Promise<void> {
   try {
-    const text = await readText(path);
-    if (text !== null && holderOf(text) === process.pid) await unlink(path);
+    const lock = await readLock(path);
+    if (lock !== null && holderOf(lock.text) === process.pid) await unlink(path);
   } catch {
     // Left in place: see above.
   }

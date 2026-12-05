@@ -2,7 +2,7 @@
 // ABOUTME: Held while running, released after (a throw included), taken over from a dead holder, refused while one lives.
 
 import { spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -76,10 +76,35 @@ describe("withSyncLock", () => {
 
   it("takes over a lock that names no process", async () => {
     await withSyncLock(async () => {}, path);
-    for (const junk of ["", "not a pid\n", "0\n", "-1\n", "12abc\n"]) {
+    for (const junk of ["not a pid\n", "0\n", "-1\n", "12abc\n"]) {
       await writeFile(path, junk, "utf-8");
       expect(await withSyncLock(async () => "ran", path)).toBe("ran");
     }
+  });
+
+  it("refuses while an empty lock is under 10 s old: a run is starting and hasn't written its pid yet", async () => {
+    await mkdir(dir, { recursive: true });
+    for (const empty of ["", "\n"]) {
+      await writeFile(path, empty, "utf-8");
+      const taking = withSyncLock(async () => "never", path);
+      await expect(taking).rejects.toThrow(SyncLockedError);
+      await expect(taking).rejects.toThrow(
+        `another bambu-hando sync or import is starting: try again in a moment (if no bambu-hando is running, delete ${tildePath(path)})`,
+      );
+      expect(await readFile(path, "utf-8")).toBe(empty);
+    }
+    const nineSecondsAgo = (Date.now() - 9_000) / 1000;
+    await utimes(path, nineSecondsAgo, nineSecondsAgo);
+    await expect(withSyncLock(async () => "never", path)).rejects.toThrow(/is starting/);
+  });
+
+  it("takes over an empty lock 10 s old or more: the run that made it never wrote its pid", async () => {
+    await mkdir(dir, { recursive: true });
+    await writeFile(path, "", "utf-8");
+    const elevenSecondsAgo = (Date.now() - 11_000) / 1000;
+    await utimes(path, elevenSecondsAgo, elevenSecondsAgo);
+    expect(await withSyncLock(async () => readFile(path, "utf-8"), path)).toBe(`${process.pid}\n`);
+    await expect(readFile(path, "utf-8")).rejects.toThrow(/ENOENT/);
   });
 
   it("never lets two runs racing for a dead holder's lock in at once", async () => {

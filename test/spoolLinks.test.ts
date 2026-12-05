@@ -353,6 +353,15 @@ describe("link book version 2", () => {
     expect(await readdir(dirname(path))).toEqual(["3dfp-links.json"]);
   });
 
+  it("refuses a newer bambu-hando's file even when its shape is new too", async () => {
+    const newer = JSON.stringify({ version: 3, accounts: [] });
+    await writeFile(path, newer, "utf-8");
+    await expect(loadBook(path, "acct1", "console-a")).rejects.toThrow(NewerLinkBookError);
+    await expect(saveLinks(path, "acct1", "console-a", [])).rejects.toThrow(NewerLinkBookError);
+    expect(await readFile(path, "utf-8")).toBe(newer);
+    expect(await readdir(dirname(path))).toEqual(["3dfp-links.json"]);
+  });
+
   it("reads the first of two books for one account and console, and saving leaves one", async () => {
     const book = (links: SpoolLink[]) => ({ account: "acct1", console: "console-a", links });
     const elsewhere = { account: "acct1", console: "console-b", links: [link({ tdfp: "BBB" })] };
