@@ -298,18 +298,14 @@ function Report({ model, ctx, data }: { model: CheckModel; ctx: Ctx; data: Check
                 width={rightInner.width}
                 focused={model.focus === "items"}
               />
-              {note.room > 0 ? (
-                <>
-                  {Array.from({ length: note.room }, (_, index) => (
-                    <Line
-                      // biome-ignore lint/suspicious/noArrayIndexKey: the gap, then the note's lines, in order.
-                      key={`note${index}`}
-                      segments={pad([{ text: note.lines[index - 1] ?? "", color: COLORS.muted }])}
-                      width={rightInner.width}
-                    />
-                  ))}
-                </>
-              ) : null}
+              {Array.from({ length: note.room }, (_, index) => (
+                <Line
+                  // biome-ignore lint/suspicious/noArrayIndexKey: the gap, then the note's lines, in order.
+                  key={`note${index}`}
+                  segments={pad([{ text: note.lines[index - 1] ?? "", color: COLORS.muted }])}
+                  width={rightInner.width}
+                />
+              ))}
             </>
           )}
         </Panel>
