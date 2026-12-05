@@ -43,16 +43,16 @@ const PRESETS: UserPreset[] = [
     name: "Acme PLA Blue",
     filamentId: "PA000002",
     printer: "Bambu Lab X1 Carbon 0.4 nozzle",
-    path: "/p/blue4.json",
+    path: "/p/base/blue4.json",
   },
   {
     name: "Acme PLA Blue",
     filamentId: "PA000002",
     printer: "Bambu Lab X1 Carbon 0.6 nozzle",
-    path: "/p/blue6.json",
+    path: "/p/base/blue6.json",
   },
   // SpoolEase has no row for it.
-  { name: "Stone", filamentId: "PB000001", printer: "X1C", path: "/p/stone.json" },
+  { name: "Stone", filamentId: "PB000001", printer: "X1C", path: "/p/base/stone.json" },
   { name: "Rock", filamentId: "", printer: "X1C", path: "/p/rock.json" },
 ];
 
@@ -91,8 +91,8 @@ describe("presets without a spool", () => {
         code: "PA000002",
         printers: "X1C 0.4, 0.6",
         files: 2,
-        preset: "/p/blue4.json",
-        target: { kind: "preset", path: "/p/blue4.json" },
+        preset: "/p/base/blue4.json",
+        target: { kind: "preset", path: "/p/base/blue4.json" },
       },
     ]);
   });
@@ -111,7 +111,7 @@ describe("presets without a spool", () => {
     ]);
     await h.press("enter");
     expect(h.of("app/switchTab")).toEqual([
-      { type: "app/switchTab", tab: "add", focus: "preset:/p/blue4.json" },
+      { type: "app/switchTab", tab: "add", focus: "preset:/p/base/blue4.json" },
     ]);
   });
 
@@ -121,7 +121,7 @@ describe("presets without a spool", () => {
     await openSection(h, value, "presetsNoSpool");
     await h.press("s");
     expect(h.of("app/switchTab")).toEqual([
-      { type: "app/switchTab", tab: "add", focus: "preset:/p/blue4.json" },
+      { type: "app/switchTab", tab: "add", focus: "preset:/p/base/blue4.json" },
     ]);
   });
 });
@@ -141,7 +141,7 @@ describe("presets SpoolEase lacks", () => {
     ]);
     await h.press("s");
     expect(h.of("app/switchTab")).toEqual([
-      { type: "app/switchTab", tab: "add", focus: "preset:/p/stone.json" },
+      { type: "app/switchTab", tab: "add", focus: "preset:/p/base/stone.json" },
     ]);
   });
 });
@@ -176,7 +176,7 @@ describe("the palette", () => {
     // The shell delivers a tab its own messages unwrapped.
     await h.dispatch((command!.msg as Extract<AppMsg, { type: "tab" }>).msg);
     expect(h.of("app/switchTab")).toEqual([
-      { type: "app/switchTab", tab: "add", focus: "preset:/p/blue4.json" },
+      { type: "app/switchTab", tab: "add", focus: "preset:/p/base/blue4.json" },
     ]);
   });
 });
@@ -198,5 +198,56 @@ describe("help", () => {
       .map((l) => (l as { text: string }).text)
       .join(" ");
     expect(about).toContain("Create spool from this preset");
+  });
+});
+
+describe("presets the lane would refuse", () => {
+  it("offer no action: a file outside filament/base/, or a comma in the name", () => {
+    const presets: UserPreset[] = [
+      {
+        name: "Loose PLA",
+        filamentId: "PA000002",
+        printer: "X1C",
+        path: "/c/user/default/filament/Loose PLA @X1C.json",
+      },
+      {
+        name: "Silk, Gold",
+        filamentId: "PB000001",
+        printer: "X1C",
+        path: "/c/user/default/filament/base/Silk, Gold @X1C.json",
+      },
+    ];
+    const value = data(presets);
+    const views = value.sections
+      .filter((section) => section.key.startsWith("presets"))
+      .flatMap((section) => itemViews(section, value));
+    expect(views.map((v) => [v.name, v.preset, v.target?.kind])).toEqual([
+      ["Silk, Gold", undefined, "add"],
+      // The row is there, so enter has nothing else to do.
+      ["Loose PLA", undefined, undefined],
+    ]);
+  });
+
+  it("take the action from a file of the group that's in filament/base/", () => {
+    const presets: UserPreset[] = [
+      {
+        name: "Acme PLA Blue",
+        filamentId: "PA000002",
+        printer: "A",
+        path: "/u/filament/Acme PLA Blue @A.json",
+      },
+      {
+        name: "Acme PLA Blue",
+        filamentId: "PA000002",
+        printer: "B",
+        path: "/u/filament/base/Acme PLA Blue @B.json",
+      },
+    ];
+    const value = data(presets);
+    const section = value.sections.find((s) => s.key === "presetsNoSpool")!;
+    expect(itemViews(section, value)[0]).toMatchObject({
+      preset: "/u/filament/base/Acme PLA Blue @B.json",
+      target: { kind: "preset", path: "/u/filament/base/Acme PLA Blue @B.json" },
+    });
   });
 });

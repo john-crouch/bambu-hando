@@ -1,6 +1,8 @@
 // ABOUTME: What the Check tab shows from the sync check: its state, a row per section, the headline and its layout.
 // ABOUTME: Pure functions over the shell's check resource and the session's values; the console URL never has the key.
 
+import { basename, dirname } from "node:path";
+
 import { type CheckSection, checkCounts, checkSync, type UserPreset } from "../../../syncCheck.js";
 import type { CheckData, Ctx } from "../../core/types.js";
 import { consoleUrl, panelInner, plural, textWidth } from "../../ui/index.js";
@@ -255,6 +257,11 @@ function itemView(
       if (!group || !first) return plain;
       const printers = shortPrinters(group.map((p) => p.printer));
       const files = group.length;
+      // The file Add can make a spool from: one where a run keeps it (filament/base/), with a name SpoolEase's
+      // comma-split list can hold. Add refuses the others, so the action isn't offered on them.
+      const lanePath = first.name.includes(",")
+        ? undefined
+        : group.find((p) => basename(dirname(p.path)) === "base")?.path;
       return first.filamentId
         ? {
             text,
@@ -262,12 +269,14 @@ function itemView(
             code: first.filamentId,
             printers,
             files,
-            preset: first.path,
+            ...(lanePath ? { preset: lanePath } : {}),
             // With SpoolEase's row there already, the spool is all that's missing.
             target:
-              key === "presetsNoSpool"
-                ? { kind: "preset", path: first.path }
-                : { kind: "add", id: first.filamentId, name: first.name },
+              key !== "presetsNoSpool"
+                ? { kind: "add", id: first.filamentId, name: first.name }
+                : lanePath
+                  ? { kind: "preset", path: lanePath }
+                  : null,
           }
         : {
             text,

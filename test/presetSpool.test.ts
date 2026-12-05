@@ -3,7 +3,7 @@
 
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SystemProfiles } from "../src/bambuProfiles.js";
@@ -118,12 +118,12 @@ describe("a spool from a preset", () => {
   };
 
   /** The filament's presets for both printers, one tuned in BambuStudio afterwards. */
-  async function presets(): Promise<string[]> {
+  async function presets(printers = [X1C_04, X1C_06]): Promise<string[]> {
     const system = await SystemProfiles.load(bambuConfigDir(home));
     const dir = baseFilamentDir(home, "1234567890");
     await mkdir(dir, { recursive: true });
     const paths: string[] = [];
-    for (const printer of [X1C_04, X1C_06]) {
+    for (const printer of printers) {
       const template = system.template("PLA", printer);
       if (!template) throw new Error("no template");
       const preset = buildPreset(PROFILE, printer, template, system.version);
@@ -142,12 +142,16 @@ describe("a spool from a preset", () => {
     const paths = await presets();
     const dir = baseFilamentDir(home, "1234567890");
     const before = await Promise.all(paths.map((p) => readFile(p)));
-    const { profile } = await readPresetProfile(paths[0]!, "1234567890");
+    // Another filament's row and a Bambu Lab one stay exactly as they are.
+    const others = "PB000002,Acme PETG Blue,230,250,PETG\r\nGFL99,Generic PLA,190,240,PLA";
+    server.customFilaments = others;
+    const { profile, printers } = await readPresetProfile(paths[0]!, "1234567890");
+    expect(printers).toEqual([X1C_04, X1C_06]);
 
     const { results } = await runSync({
       profiles: [profile],
       presetFolder: "1234567890",
-      printers: [X1C_04, X1C_06],
+      printers,
       dryRun: false,
       spoolease: {
         host: "127.0.0.1",
@@ -167,7 +171,7 @@ describe("a spool from a preset", () => {
       }),
     ]);
     // The row's range is the kept preset's, tuned or not.
-    expect(server.customFilaments).toBe("PA000001,Acme PLA Matte Red,205,225,PLA");
+    expect(server.customFilaments).toBe(`${others}\r\nPA000001,Acme PLA Matte Red,205,225,PLA`);
     expect(server.spools).toHaveLength(1);
     expect(server.spools[0]).toMatchObject({
       brand: "Acme",
@@ -178,5 +182,35 @@ describe("a spool from a preset", () => {
     const after = await Promise.all(paths.map((p) => readFile(p)));
     expect(after).toEqual(before);
     expect((await readdir(dir)).sort()).toEqual(paths.map((p) => p.slice(dir.length + 1)).sort());
+  });
+
+  it("runs for the preset's own printers: a Settings printer without one gets no new preset", async () => {
+    const [path] = await presets([X1C_04]);
+    const dir = baseFilamentDir(home, "1234567890");
+    const before = await readFile(path!);
+    // Settings would say X1C 0.4 and 0.6; the preset's printers are what the run gets.
+    const settings = [X1C_04, X1C_06];
+    const { profile, printers } = await readPresetProfile(path!, "1234567890");
+    expect(printers).toEqual([X1C_04]);
+    expect(settings).toContain(X1C_06);
+
+    const { results } = await runSync({
+      profiles: [profile],
+      presetFolder: "1234567890",
+      printers,
+      dryRun: false,
+      spoolease: {
+        host: "127.0.0.1",
+        port: server.port,
+        https: false,
+        securityKey: TEST_SECURITY_KEY,
+      },
+      createSpools: true,
+    });
+
+    expect(results[0]).toMatchObject({ bambuStatus: "skipped", spooleaseStatus: "written" });
+    expect(server.spools).toHaveLength(1);
+    expect(await readdir(dir)).toEqual([basename(path!)]);
+    expect(await readFile(path!)).toEqual(before);
   });
 });

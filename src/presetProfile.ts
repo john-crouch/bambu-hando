@@ -10,7 +10,7 @@ import { errorMessage } from "./errors.js";
 import type { FilamentProfile } from "./models.js";
 import { nozzleRange, type Preset } from "./presetEdit.js";
 import { checkedSettings, type PresetSettings } from "./presetSettings.js";
-import { splitPresetName } from "./syncCheck.js";
+import { readUserPresets, splitPresetName } from "./syncCheck.js";
 
 /** A preset's value: its first entry when it's a list (per extruder variant), else itself; "" when absent. */
 function first(value: unknown): string {
@@ -84,12 +84,14 @@ export function profileFromPreset(preset: Preset, path: string): FilamentProfile
   if (!range) throw new Error("it has no nozzle temperature range");
   const brand = first(preset.filament_vendor);
   const color = first(preset.default_filament_colour) || first(preset.filament_colour);
+  const colorName = colorNameOf(name, brand, material);
   return {
     name,
     brand,
     material,
-    colorName: colorNameOf(name, brand, material),
-    colorRgba: normalizeRgba("", color || null),
+    colorName,
+    // Without a color, the name's ("Red") as the JSON source does, else gray.
+    colorRgba: normalizeRgba(colorName, color || null),
     nozzleTempMin: range.low,
     nozzleTempMax: range.high,
     density: number(preset.filament_density) ?? 1.24,
@@ -105,12 +107,13 @@ export function profileFromPreset(preset: Preset, path: string): FilamentProfile
 /**
  * Reads a preset file of the preset folder into its profile and printer. Only a preset where a run keeps it
  * (filament/base/, named after its filament and printer) is taken: elsewhere a run would write a second preset of
- * the same name beside it.
+ * the same name beside it. printers: every printer the filament has such a preset for, this one first, so a run
+ * for exactly those keeps them all and writes none.
  */
 export async function readPresetProfile(
   path: string,
   presetFolder: string,
-): Promise<{ profile: FilamentProfile; printer: string }> {
+): Promise<{ profile: FilamentProfile; printer: string; printers: string[] }> {
   let preset: unknown;
   try {
     preset = JSON.parse(await readFile(path, "utf-8"));
@@ -131,5 +134,14 @@ export async function readPresetProfile(
     throw new Error(
       `${fileName} isn't in ${presetFolder}/filament/base/ under its own name, where a run keeps it: a run would write a second preset of the same name`,
     );
-  return { profile, printer };
+  const { presets } = await readUserPresets(presetFolder);
+  const others = presets
+    .filter(
+      (p) =>
+        p.filamentId === profile.filamentId &&
+        p.printer !== printer &&
+        presetPath(profile, presetFolder, p.printer) === p.path,
+    )
+    .map((p) => p.printer);
+  return { profile, printer, printers: [printer, ...new Set(others)] };
 }

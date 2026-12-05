@@ -10,7 +10,13 @@ import { SystemProfiles } from "../src/bambuProfiles.js";
 import { buildPreset, presetJson, presetPath } from "../src/bambuStudio.js";
 import type { FilamentProfile } from "../src/models.js";
 import { profileFromPreset, readPresetProfile } from "../src/presetProfile.js";
-import { bambuConfigDir, baseFilamentDir, installBambuStudio, X1C_04 } from "./bambuStudioSetup.js";
+import {
+  bambuConfigDir,
+  baseFilamentDir,
+  installBambuStudio,
+  X1C_04,
+  X1C_06,
+} from "./bambuStudioSetup.js";
 
 const PROFILE: FilamentProfile = {
   name: "Acme PLA Matte Red",
@@ -89,6 +95,12 @@ describe("profileFromPreset", () => {
     });
   });
 
+  it("takes the color from the color name when the preset has no color", () => {
+    const preset: Record<string, unknown> = { ...built(), name: `Acme PLA Red @${X1C_04}` };
+    delete preset.default_filament_colour;
+    expect(profileFromPreset(preset, "").colorRgba).toBe("FF0000FF");
+  });
+
   it("turns pressure advance on only where the preset has it on", () => {
     const preset = { ...built(), enable_pressure_advance: ["1"], pressure_advance: ["0.032"] };
     expect(profileFromPreset(preset, "").settings?.pressureAdvance).toEqual({
@@ -120,6 +132,16 @@ describe("readPresetProfile", () => {
     const read = await readPresetProfile(path, "default");
     expect(read.printer).toBe(X1C_04);
     expect(read.profile.filamentId).toBe("PA000001");
+  });
+
+  it("names every printer the filament has a kept preset for, the read one first", async () => {
+    const six = await written({ ...built(), name: `Acme PLA Matte Red @${X1C_06}` });
+    await written(built());
+    // Same ID, another name: a run for this profile would never keep it.
+    await written({ ...built(), name: `Acme PLA Other @${X1C_06}` });
+    const read = await readPresetProfile(six, "default");
+    expect(read.printer).toBe(X1C_06);
+    expect(read.printers).toEqual([X1C_06, X1C_04]);
   });
 
   it("refuses a preset outside filament/base/: a run would write a second one of its name", async () => {
