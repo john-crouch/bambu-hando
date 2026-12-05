@@ -1,6 +1,7 @@
 // ABOUTME: The Add tab's pure update: keys per page (Find, Weights, Review, Run/Done), its own messages, and the page bar.
 // ABOUTME: Also hints, capturesText and palette commands; every write goes through Review and ends in app/runFinished.
 
+import type { FilamentProfile } from "../../../models.js";
 import { type Edits, rangeError } from "../../../presetEdit.js";
 import { applyWeights, type WeightChoice, weightGroups } from "../../../spoolWeights.js";
 import { isCtrl, type KeyPress, letter, typed } from "../../core/keys.js";
@@ -21,6 +22,7 @@ import {
 } from "../presets/index.js";
 import {
   dbKey,
+  type Entry,
   type FindRow,
   importKey,
   importName,
@@ -36,6 +38,7 @@ import {
   importCmd,
   planCmd,
   plannedPresetCmd,
+  presetProfileCmd,
   rememberWeightCmd,
   runCmd,
   weightsCmd,
@@ -115,9 +118,11 @@ export function update(model: AddModel, msg: AppMsg | TabMsg, ctx: Ctx): Result 
   // The shell tells a tab each time it's shown: Add's first visit is when SpoolmanDB is needed.
   const used = msg.type === "app/switchTab" && (msg as { tab: unknown }).tab === "add";
   const [synced, syncCmds] = syncSources(model, ctx, used);
-  const [next, cmds] = used
+  const [routed, cmds] = used
     ? shown(synced, (msg as { focus?: unknown }).focus, ctx)
     : route(synced, msg, ctx);
+  // Back on Find, a preset's run of its own is over: Find's ticks are what a run takes again.
+  const next = routed.preset && routed.page === "find" ? { ...routed, preset: null } : routed;
   // Find's detail says what adding the highlighted color does: read it once it's highlighted.
   const [peeked, peekCmds] = peekStep(next, ctx);
   return [peeked, [...syncCmds, ...cmds, ...peekCmds]];
@@ -126,6 +131,8 @@ export function update(model: AddModel, msg: AppMsg | TabMsg, ctx: Ctx): Result 
 /** Add is shown again: a plan read with settings changed meanwhile is read again; a deep link opens its filament. */
 function shown(model: AddModel, focus: unknown, ctx: Ctx): Result {
   if (focus === TDFP_FOCUS) return running(model) ? none(model) : openTdfp(model, ctx);
+  if (typeof focus === "string" && focus.startsWith(PRESET_FOCUS))
+    return openPreset(model, focus.slice(PRESET_FOCUS.length), ctx);
   const [fresh, cmds] = reviewStale(model, ctx)
     ? reread(model, ctx)
     : showsTdfp(model)
@@ -134,6 +141,44 @@ function shown(model: AddModel, focus: unknown, ctx: Ctx): Result {
   if (typeof focus !== "string" || focus === "") return [fresh, cmds];
   const [focused, more] = openFocus(fresh, focus, ctx);
   return [focused, [...cmds, ...more]];
+}
+
+/** Check's "Create spool from this preset" names the preset's file after this. */
+export const PRESET_FOCUS = "preset:";
+
+/**
+ * Create spool from this preset: Weights opens on the preset's profile alone once its file is read; Find's ticks
+ * stay as they are. An open preset editor on Review closes as leaving it does, its edits kept.
+ */
+function openPreset(model: AddModel, path: string, ctx: Ctx): Result {
+  if (running(model))
+    return none({ ...model, notice: "A run is still going: create the spool once it's done" });
+  const closed = closeEditor(model);
+  if (typeof closed === "string") return none({ ...model, notice: closed });
+  return [
+    {
+      ...closed,
+      page: "weights",
+      preset: { path, profile: null },
+      weights: { ...emptyWeights(), state: "loading" },
+      run: null,
+      search: null,
+      dialog: null,
+      tdfp: { ...closed.tdfp, active: false },
+    },
+    [presetProfileCmd(path, ctx.values.presetFolder)],
+  ];
+}
+
+/** The preset's profile is read: on through Weights (Review when no spool is made), as continuing from Find goes. */
+function presetRead(model: AddModel, path: string, profile: FilamentProfile, ctx: Ctx): Result {
+  if (model.preset?.path !== path || model.preset.profile) return none(model);
+  const next = { ...model, preset: { path, profile } };
+  if (createsSpools(ctx.values)) return enterWeights(next, ctx);
+  return enterReview(
+    { ...next, notice: "Create spools is off in Settings: this run makes no spool" },
+    ctx,
+  );
 }
 
 /**
@@ -348,6 +393,17 @@ function ownUpdate(model: AddModel, msg: AddMsg, ctx: Ctx): Result {
       return runDone(model, msg.results, ctx);
     case "add/runFailed":
       return runFailed(model, msg.error, msg.exitCode, ctx);
+    case "add/presetRead":
+      return presetRead(model, msg.path, msg.profile, ctx);
+    case "add/presetFailed":
+      if (model.preset?.path !== msg.path) return none(model);
+      return none({
+        ...model,
+        page: "find",
+        preset: null,
+        weights: emptyWeights(),
+        notice: msg.error,
+      });
     case "add/planEdits": {
       const edits = new Map(model.planEdits);
       if (msg.edits.size > 0) edits.set(msg.filamentId, msg.edits);
@@ -654,8 +710,8 @@ function continueFind(model: AddModel, ctx: Ctx, highlighted: string | undefined
  */
 function weightsSignature(model: AddModel, ctx: Ctx): string {
   const connection = consoleOf(ctx.values);
-  const from = (origin: "db" | "import") =>
-    origin === "import" ? `import(${model.imported.source ?? ""})` : "db";
+  const from = (origin: Entry["origin"]) =>
+    origin === "import" ? `import(${model.imported.source ?? ""})` : origin;
   const profiles = ticked(model, ctx).map(
     (e) => `${e.key}=${from(e.origin)}:${e.profile.filamentId}@${e.profile.diameter}`,
   );
@@ -1057,16 +1113,24 @@ function runDone(model: AddModel, results: Parameters<typeof runOutcome>[0], ctx
   const { run } = model;
   if (run?.state !== "running") return none(model);
   const outcome = runOutcome(results, run.sourceLabel);
-  // The run is done with the selection, the weights and the edits: the next one starts fresh.
+  // The run is done with the selection, the weights and the edits: the next one starts fresh. A preset's run
+  // took none of Find's, so only its own edits go.
+  const lane = model.preset?.profile;
+  const without = <V>(map: ReadonlyMap<string, V>) => {
+    const kept = new Map(map);
+    if (lane) kept.delete(lane.filamentId);
+    return kept;
+  };
   return [
     {
       ...model,
       run: { ...run, state: "done", stage: null, results, spoolIds: outcome.spoolIds },
-      selected: new Set(),
+      selected: lane ? model.selected : new Set(),
+      preset: null,
       weights: emptyWeights(),
-      weightChoices: new Map(),
-      planEdits: new Map(),
-      planChanges: new Map(),
+      weightChoices: lane ? model.weightChoices : new Map(),
+      planEdits: lane ? without(model.planEdits) : new Map(),
+      planChanges: lane ? without(model.planChanges) : new Map(),
       // A new seq, so a plan read or preset build still in flight doesn't land on the cleared review.
       review: emptyReview(model.review.seq + 1),
       peek: emptyPeek(),

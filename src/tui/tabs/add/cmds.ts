@@ -10,6 +10,7 @@ import type { FilamentProfile, SyncResult } from "../../../models.js";
 import { bambuConfigDir } from "../../../paths.js";
 import { type ConsoleState, type ProfilePlan, previewPlan } from "../../../planPreview.js";
 import type { Edits, Preset } from "../../../presetEdit.js";
+import { readPresetProfile } from "../../../presetProfile.js";
 import { loadProfiles } from "../../../sources.js";
 import { SpoolEaseClient } from "../../../spoolease.js";
 import {
@@ -67,6 +68,9 @@ export type AddMsg =
   | { type: "add/openSearch" }
   | { type: "add/review" }
   | { type: "add/clear" }
+  /** Check's "Create spool from this preset": the preset's file read into its profile, or why it can't be. */
+  | { type: "add/presetRead"; path: string; profile: FilamentProfile }
+  | { type: "add/presetFailed"; path: string; error: string }
   /** Importing your 3DFilamentProfiles spools (tdfpCmds.ts). */
   | TdfpMsg;
 
@@ -87,6 +91,8 @@ export const ADD_MSG_TYPES: ReadonlySet<string> = new Set<AddMsg["type"]>([
   "add/openSearch",
   "add/review",
   "add/clear",
+  "add/presetRead",
+  "add/presetFailed",
   "add/tdfpListed",
   "add/tdfpListFailed",
   "add/tdfpPrepared",
@@ -99,6 +105,18 @@ export const ADD_MSG_TYPES: ReadonlySet<string> = new Set<AddMsg["type"]>([
 
 export function addMsg(msg: AddMsg): AppMsg {
   return toTab("add", msg as unknown as Parameters<typeof toTab>[1]);
+}
+
+/** A BambuStudio preset of the preset folder, read into the profile a spool can be made from. */
+export function presetProfileCmd(path: string, presetFolder: string): Cmd<AppMsg> {
+  return async (dispatch) => {
+    try {
+      const { profile } = await readPresetProfile(path, presetFolder);
+      dispatch(addMsg({ type: "add/presetRead", path, profile }));
+    } catch (err) {
+      dispatch(addMsg({ type: "add/presetFailed", path, error: errorMessage(err) }));
+    }
+  };
 }
 
 /** Profiles from the settings' file or URL. */
