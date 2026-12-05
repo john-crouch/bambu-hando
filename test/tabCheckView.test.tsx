@@ -12,6 +12,7 @@ import { checkSync } from "../src/syncCheck.js";
 import type { CheckData, Ctx, Resource } from "../src/tui/core/types.js";
 import { checkTab } from "../src/tui/tabs/check/index.js";
 import type { CheckModel } from "../src/tui/tabs/check/model.js";
+import { itemViews } from "../src/tui/tabs/check/report.js";
 import { textWidth, theme } from "../src/tui/ui/index.js";
 import { ctxOf } from "./tabSettingsHarness.js";
 
@@ -242,6 +243,42 @@ describe.each([
     }
     const sections = screen({ ...MODEL, section: index }, ctx).join("\n");
     expect(sections).toContain(columns >= 100 ? "Presets without a spool" : "No spool");
+  });
+
+  it("says why a preset without a spool offers no action, under its items, and fits", () => {
+    const presets = [
+      {
+        name: "Loose PLA",
+        filamentId: "PA000002",
+        printer: "X1C",
+        path: "/u/filament/Loose PLA @X1C.json",
+      },
+      {
+        name: "Acme PLA Blue",
+        filamentId: "PA000003",
+        printer: "X1C",
+        path: "/u/filament/base/Acme PLA Blue @X1C.json",
+      },
+    ];
+    const csv = "PA000002,Loose PLA,190,230,PLA\r\nPA000003,Acme PLA Blue,190,230,PLA\r\n";
+    const value = { sections: checkSync({ presets, csv, spools: [] }), warnings: [], presets };
+    const ctx = sized(columns, rows, ready(value));
+    const index = value.sections.findIndex((s) => s.key === "presetsNoSpool");
+    const loose = itemViews(value.sections[index]!, value).findIndex((i) => i.name === "Loose PLA");
+    const lines = screen({ ...MODEL, section: index, focus: "items", item: loose }, ctx);
+    fits(lines, ctx);
+    expect(lines).toHaveLength(ctx.bodyRows);
+    // Wrapped, never cut: the whole note is there between the borders.
+    const words = lines
+      .join(" ")
+      .replace(/[│╭╮╰╯─▌]/g, " ")
+      .replace(/\s+/g, " ");
+    expect(words).toContain(
+      "No spool from this preset: its files are outside filament/base/, where a run keeps presets",
+    );
+    const other = screen({ ...MODEL, section: index, focus: "items", item: 1 - loose }, ctx);
+    fits(other, ctx);
+    expect(other.join("\n")).not.toContain("No spool from this preset");
   });
 
   it("says an empty section has nothing in it", () => {

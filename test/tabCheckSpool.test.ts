@@ -221,6 +221,10 @@ describe("presets the lane would refuse", () => {
     const views = value.sections
       .filter((section) => section.key.startsWith("presets"))
       .flatMap((section) => itemViews(section, value));
+    expect(views.map((v) => v.note)).toEqual([
+      "No spool from this preset: its name has a comma, which SpoolEase's list can't hold",
+      "No spool from this preset: its files are outside filament/base/, where a run keeps presets",
+    ]);
     expect(views.map((v) => [v.name, v.preset, v.target?.kind])).toEqual([
       ["Silk, Gold", undefined, "add"],
       // The row is there, so enter has nothing else to do.

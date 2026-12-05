@@ -163,6 +163,8 @@ export interface ItemView {
   files?: number;
   /** The preset file a spool can be created from (s), when the item is a preset with an ID. */
   preset?: string;
+  /** Why a preset with an ID can't make a spool, shown under the items while it's highlighted. */
+  note?: string;
   target: ItemTarget | null;
 }
 
@@ -259,9 +261,15 @@ function itemView(
       const files = group.length;
       // The file Add can make a spool from: one where a run keeps it (filament/base/), with a name SpoolEase's
       // comma-split list can hold. Add refuses the others, so the action isn't offered on them.
-      const lanePath = first.name.includes(",")
+      const comma = first.name.includes(",");
+      const lanePath = comma
         ? undefined
         : group.find((p) => basename(dirname(p.path)) === "base")?.path;
+      const note = comma
+        ? "No spool from this preset: its name has a comma, which SpoolEase's list can't hold"
+        : lanePath
+          ? undefined
+          : "No spool from this preset: its files are outside filament/base/, where a run keeps presets";
       return first.filamentId
         ? {
             text,
@@ -270,6 +278,7 @@ function itemView(
             printers,
             files,
             ...(lanePath ? { preset: lanePath } : {}),
+            ...(note ? { note } : {}),
             // With SpoolEase's row there already, the spool is all that's missing.
             target:
               key !== "presetsNoSpool"
@@ -450,7 +459,27 @@ export function fixCount(fixes: readonly { name: string }[]): string {
   return fixes.length === presets ? text : `${text}, ${plural(fixes.length, "file")}`;
 }
 
-/** Items the items pane shows at once, below the section's why and a gap. */
+/**
+ * The highlighted item's note wrapped to the items pane, and the lines kept for it under the items: a gap and the
+ * longest note's lines when any item of the section has one, so the list doesn't jump as the cursor moves.
+ */
+export function noteLines(
+  ctx: Ctx,
+  data: CheckData,
+  section: CheckSection,
+  focus: "sections" | "items",
+  item: number,
+): { room: number; lines: string[] } {
+  const notes = itemViews(section, data).map((view) => view.note);
+  if (!notes.some(Boolean)) return { room: 0, lines: [] };
+  const { right, height } = checkLayout(ctx, data, focus);
+  const width = panelInner(right, height).width - 2 * PAD;
+  const wrap = (note: string | undefined) => (note ? wrapText(note, width) : []);
+  const longest = Math.max(...notes.map((note) => wrap(note).length));
+  return { room: 1 + longest, lines: focus === "items" ? wrap(notes[item]) : [] };
+}
+
+/** Items the items pane shows at once, below the section's why and a gap, above any note. */
 export function itemRows(
   ctx: Ctx,
   data: CheckData | undefined,
@@ -460,7 +489,10 @@ export function itemRows(
   const { right, height } = checkLayout(ctx, data, focus);
   return Math.max(
     1,
-    panelInner(right, height).height - whyLines(ctx, data, section, focus).length - 1,
+    panelInner(right, height).height -
+      whyLines(ctx, data, section, focus).length -
+      1 -
+      (data ? noteLines(ctx, data, section, focus, 0).room : 0),
   );
 }
 

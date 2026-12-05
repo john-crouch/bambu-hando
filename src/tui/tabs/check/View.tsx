@@ -41,6 +41,7 @@ import {
   itemsTitle,
   itemViews,
   needsConsole,
+  noteLines,
   offlineLines,
   PAD,
   sectionRows,
@@ -210,6 +211,9 @@ function Report({ model, ctx, data }: { model: CheckModel; ctx: Ctx; data: Check
   const notChecked = Boolean(offline && section && needsConsole(section.key));
   const items = section && !notChecked ? itemViews(section, data) : [];
   const shown = section ? itemRows(ctx, data, section, model.focus) : 0;
+  const note = section
+    ? noteLines(ctx, data, section, model.focus, model.item)
+    : { room: 0, lines: [] };
   const position = items.length > shown ? listPosition(model.item, items.length) : "";
   const heading = section
     ? itemsTitle(
@@ -286,13 +290,27 @@ function Report({ model, ctx, data }: { model: CheckModel; ctx: Ctx; data: Check
               width={rightInner.width}
             />
           ) : (
-            <List
-              rows={itemListRows(items, rightInner.width)}
-              cursor={model.item}
-              height={shown}
-              width={rightInner.width}
-              focused={model.focus === "items"}
-            />
+            <>
+              <List
+                rows={itemListRows(items, rightInner.width)}
+                cursor={model.item}
+                height={shown}
+                width={rightInner.width}
+                focused={model.focus === "items"}
+              />
+              {note.room > 0 ? (
+                <>
+                  {Array.from({ length: note.room }, (_, index) => (
+                    <Line
+                      // biome-ignore lint/suspicious/noArrayIndexKey: the gap, then the note's lines, in order.
+                      key={`note${index}`}
+                      segments={pad([{ text: note.lines[index - 1] ?? "", color: COLORS.muted }])}
+                      width={rightInner.width}
+                    />
+                  ))}
+                </>
+              ) : null}
+            </>
           )}
         </Panel>
       </Box>
