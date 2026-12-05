@@ -1,9 +1,9 @@
 // ABOUTME: Tests the Add tab's "Create spool from this preset" lane: Check's preset:<file> deep link opens Weights on
 // ABOUTME: the preset's profile, then Review and Run create its spool; Find's own ticks are left alone throughout.
 
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SystemProfiles } from "../src/bambuProfiles.js";
@@ -13,9 +13,17 @@ import { press } from "../src/tui/core/keys.js";
 import type { Ctx } from "../src/tui/core/types.js";
 import type { FormValues } from "../src/tui/core/values.js";
 import { type AddModel, init, ticked } from "../src/tui/tabs/add/model.js";
+import { presetPlanText } from "../src/tui/tabs/add/plan.js";
 import { currentWeightItems, pageBar, update } from "../src/tui/tabs/add/update.js";
 import { statusSegments } from "../src/tui/tabs/add/View.js";
-import { bambuConfigDir, baseFilamentDir, installBambuStudio, X1C_04 } from "./bambuStudioSetup.js";
+import { loadTuiSettings } from "../src/tuiSettings.js";
+import {
+  bambuConfigDir,
+  baseFilamentDir,
+  installBambuStudio,
+  X1C_04,
+  X1C_06,
+} from "./bambuStudioSetup.js";
 import {
   SPOOLS_CATALOG,
   type SpoolEaseServer,
@@ -104,7 +112,13 @@ describe("a spool from a preset", () => {
   it("opens Weights on the preset's profile alone, then Review, then creates its spool", async () => {
     const path = await presetFile();
     const before = await readFile(path);
-    server.customFilaments = "PT000001,Polymaker PETG Galaxy Teal,230,250,PETG";
+    // Other rows, a Bambu Lab one too, must come through the run exactly as they were.
+    const csv = [
+      "PA000009,Acme PLA Other,200,220,PLA",
+      "PT000001,Polymaker PETG Galaxy Teal,230,250,PETG",
+      "GFL99,Generic PLA,190,240,PLA",
+    ].join("\r\n");
+    server.customFilaments = csv;
     const d = start();
     // Something ticked in Find beforehand stays ticked there, out of this run.
     d.key(press("/"), press("punkfil"), press("a", { ctrl: true }), press("esc"));
@@ -149,6 +163,7 @@ describe("a spool from a preset", () => {
       color_name: "Galaxy Teal",
     });
     expect(await readFile(path)).toEqual(before);
+    expect(server.customFilaments).toBe(csv);
     expect(d.sent).toContainEqual(
       expect.objectContaining({
         type: "app/runFinished",
@@ -206,6 +221,57 @@ describe("a spool from a preset", () => {
     expect(d.model.preset).toBeNull();
     expect(d.model.notice).toMatch(/Couldn't read BambuStudio preset .*gone\.json/);
   });
+
+  it("keeps the preset with overwrite on in Settings: the run never replaces it", async () => {
+    const path = await presetFile();
+    const before = await readFile(path);
+    const d = start({ overwritePresets: true });
+    d.msg(link(path));
+    await d.settle();
+    d.key(press("home"), press("enter"));
+    await d.settle();
+    expect(d.model.review.plans?.[0]).toMatchObject({ presets: 1, existingPresets: 1 });
+    expect(presetPlanText(d.model.review.plans![0]!, false).tone).toBe("same");
+    d.key(press("a"));
+    await d.settle();
+    expect(d.model.run?.state).toBe("done");
+    expect(d.model.run?.results[0]?.bambuStatus).toBe("skipped");
+    expect(await readFile(path)).toEqual(before);
+  });
+
+  it("runs for the preset's own printers only: no preset for another printer in Settings, none remembered", async () => {
+    const path = await presetFile();
+    const d = start({ printerPreset: `${X1C_04}, ${X1C_06}` });
+    d.msg(link(path));
+    await d.settle();
+    d.key(press("home"), press("enter"));
+    await d.settle();
+    expect(d.model.review.plans?.[0]).toMatchObject({ presets: 1, existingPresets: 1 });
+    d.key(press("a"));
+    await d.settle();
+    expect(d.model.run?.state).toBe("done");
+    expect(server.spools).toHaveLength(1);
+    expect(await readdir(baseFilamentDir(home))).toEqual([basename(path)]);
+    // The printers a run remembers are Settings' choice for the next one, not the preset's.
+    expect((await loadTuiSettings()).printers).toEqual([]);
+  });
+
+  it.each([
+    [{ skipSpoolease: true }, /SpoolEase is skipped/],
+    [{ host: "" }, /SpoolEase needs a host/],
+  ])(
+    "goes back to Find saying why when there's no console for the spool (%o)",
+    async (values, why) => {
+      const path = await presetFile();
+      const d = start(values);
+      d.msg(link(path));
+      await d.settle();
+      expect(d.model.page).toBe("find");
+      expect(d.model.preset).toBeNull();
+      expect(d.model.notice).toMatch(why);
+      expect(d.model.notice).not.toMatch(/Create spools is off/);
+    },
+  );
 
   it("says so when spools aren't created, and reviews the custom filament alone", async () => {
     const path = await presetFile();

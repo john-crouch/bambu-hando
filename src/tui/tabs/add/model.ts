@@ -168,6 +168,19 @@ export interface PresetLane {
   /** The preset's file. */
   path: string;
   profile: FilamentProfile | null;
+  /** Every printer the filament has a kept preset for (filament/base/): the lane's run is for these alone. */
+  printers: string[];
+}
+
+/**
+ * The settings a run, plan, preset build or weights read uses. In a preset's lane: that preset's own printers and
+ * never overwrite, whatever Settings says, so the run keeps every preset as it is and writes none: only SpoolEase's
+ * row and the spool. Otherwise the session's settings.
+ */
+export function laneValues(model: AddModel, values: FormValues): FormValues {
+  const { preset } = model;
+  if (!preset) return values;
+  return { ...values, printerPreset: preset.printers.join(", "), overwritePresets: false };
 }
 
 export function emptyWeights(): WeightsModel {

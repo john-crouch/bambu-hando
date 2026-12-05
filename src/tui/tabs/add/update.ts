@@ -1,7 +1,6 @@
 // ABOUTME: The Add tab's pure update: keys per page (Find, Weights, Review, Run/Done), its own messages, and the page bar.
 // ABOUTME: Also hints, capturesText and palette commands; every write goes through Review and ends in app/runFinished.
 
-import type { FilamentProfile } from "../../../models.js";
 import { type Edits, rangeError } from "../../../presetEdit.js";
 import { applyWeights, type WeightChoice, weightGroups } from "../../../spoolWeights.js";
 import { isCtrl, type KeyPress, letter, typed } from "../../core/keys.js";
@@ -54,6 +53,7 @@ import {
   type FindFrame,
   findRows,
   importModel,
+  laneValues,
   PAGE_ORDER,
   type PageId,
   requestCatalog,
@@ -65,6 +65,7 @@ import { forgetPeeks, peekReply, peekStep } from "./peek.js";
 import { applyEvent, presetPlanText, runOutcome, spoolEasePlanText } from "./plan.js";
 import {
   consoleOf,
+  consoleSetup,
   consoleUrl,
   createsSpools,
   errorFocus,
@@ -153,27 +154,44 @@ export const PRESET_FOCUS = "preset:";
 function openPreset(model: AddModel, path: string, ctx: Ctx): Result {
   if (running(model))
     return none({ ...model, notice: "A run is still going: create the spool once it's done" });
+  // The spool goes to the console: without one, the action has nothing to do.
+  const setup = consoleSetup(ctx.values);
+  if (setup !== "ready")
+    return none({
+      ...model,
+      page: "find",
+      preset: null,
+      notice:
+        setup === "skipped"
+          ? "SpoolEase is skipped in Settings: turn Use SpoolEase on to create the spool"
+          : "SpoolEase needs a host and security key in Settings to create the spool",
+    });
   const closed = closeEditor(model);
   if (typeof closed === "string") return none({ ...model, notice: closed });
   return [
     {
       ...closed,
       page: "weights",
-      preset: { path, profile: null },
+      preset: { path, profile: null, printers: [] },
       weights: { ...emptyWeights(), state: "loading" },
       run: null,
       search: null,
       dialog: null,
       tdfp: { ...closed.tdfp, active: false },
     },
-    [presetProfileCmd(path, ctx.values.presetFolder)],
+    [presetProfileCmd(path, ctx.values.presetFolder.trim())],
   ];
 }
 
 /** The preset's profile is read: on through Weights (Review when no spool is made), as continuing from Find goes. */
-function presetRead(model: AddModel, path: string, profile: FilamentProfile, ctx: Ctx): Result {
+function presetRead(
+  model: AddModel,
+  msg: Extract<AddMsg, { type: "add/presetRead" }>,
+  ctx: Ctx,
+): Result {
+  const { path, profile, printers } = msg;
   if (model.preset?.path !== path || model.preset.profile) return none(model);
-  const next = { ...model, preset: { path, profile } };
+  const next = { ...model, preset: { path, profile, printers } };
   if (createsSpools(ctx.values)) return enterWeights(next, ctx);
   return enterReview(
     { ...next, notice: "Create spools is off in Settings: this run makes no spool" },
@@ -394,7 +412,7 @@ function ownUpdate(model: AddModel, msg: AddMsg, ctx: Ctx): Result {
     case "add/runFailed":
       return runFailed(model, msg.error, msg.exitCode, ctx);
     case "add/presetRead":
-      return presetRead(model, msg.path, msg.profile, ctx);
+      return presetRead(model, msg, ctx);
     case "add/presetFailed":
       if (model.preset?.path !== msg.path) return none(model);
       return none({
@@ -907,10 +925,10 @@ function enterReview(base: AddModel, ctx: Ctx): Result {
         state: "loading",
         profiles,
         cursor: clampIndex(model.review.cursor, profiles.length),
-        basis: planBasis(ctx.values),
+        basis: planBasis(laneValues(model, ctx.values)),
       },
     },
-    [planCmd(seq, profiles, ctx.values, model.planEdits)],
+    [planCmd(seq, profiles, laneValues(model, ctx.values), model.planEdits)],
   ];
 }
 
@@ -922,7 +940,7 @@ function reviewStale(model: AddModel, ctx: Ctx): boolean {
     model.page === "review" &&
     review.editing === null &&
     review.basis !== null &&
-    !sameBasis(review.basis, planBasis(ctx.values))
+    !sameBasis(review.basis, planBasis(laneValues(model, ctx.values)))
   );
 }
 
@@ -946,7 +964,8 @@ export function nothingToApply(model: AddModel, ctx: Ctx): boolean {
   if (review.state !== "ready" || !review.plans || review.plans.length === 0) return false;
   const withConsole = consoleOf(ctx.values) !== null;
   return review.plans.every((plan) => {
-    if (presetPlanText(plan, ctx.values.overwritePresets).tone !== "same") return false;
+    if (presetPlanText(plan, laneValues(model, ctx.values).overwritePresets).tone !== "same")
+      return false;
     const spoolease = spoolEasePlanText(plan);
     return spoolease ? spoolease.tone === "same" : !withConsole;
   });
@@ -975,8 +994,8 @@ function reviewKey(model: AddModel, key: KeyPress, ctx: Ctx): Result {
   }
   const typedLetter = letter(key);
   if (typedLetter === "a") return apply(model, ctx);
-  if (typedLetter === "s" && runError(ctx.values))
-    return [model, [toSettings(runErrorFocus(ctx.values))]];
+  if (typedLetter === "s" && runError(laneValues(model, ctx.values)))
+    return [model, [toSettings(runErrorFocus(laneValues(model, ctx.values)))]];
   if (typedLetter === "r") return enterReview(model, ctx);
   if (typedLetter === "e") return openPlanEdit(model, ctx);
   const moved = moveCursor(review.cursor, key, review.profiles.length, pageRows(ctx));
@@ -990,7 +1009,7 @@ function openPlanEdit(model: AddModel, ctx: Ctx): Result {
   const profile = review.profiles[review.cursor];
   if (review.state !== "ready" || !profile)
     return none({ ...model, notice: "Wait for the plan: it's still being read" });
-  return [model, [plannedPresetCmd(review.seq, profile, ctx.values)]];
+  return [model, [plannedPresetCmd(review.seq, profile, laneValues(model, ctx.values))]];
 }
 
 /** Keys while the editor is open: it takes them all; leaving keeps its edits for the run. */
@@ -1057,7 +1076,7 @@ function apply(model: AddModel, ctx: Ctx): Result {
   }
   if (review.state !== "ready")
     return none({ ...model, notice: "Wait for the plan: it's still being read" });
-  const error = runError(ctx.values);
+  const error = runError(laneValues(model, ctx.values));
   if (error) return none({ ...model, review: { ...review, error } });
   if (nothingToApply(model, ctx))
     return none({ ...model, notice: "Nothing to apply: everything is there already" });
@@ -1078,7 +1097,15 @@ function apply(model: AddModel, ctx: Ctx): Result {
         sourceLabel: sourceLabel(model, ctx),
       },
     },
-    [runCmd(review.profiles, ctx.values, model.planEdits)],
+    [
+      runCmd(
+        review.profiles,
+        laneValues(model, ctx.values),
+        model.planEdits,
+        // A preset's printers are its own, not Settings' choice for the next run.
+        model.preset === null,
+      ),
+    ],
   ];
 }
 
@@ -1276,7 +1303,7 @@ export function hints(model: AddModel, ctx: Ctx): Hint[] {
             ? { ...hint, label: "back (keeps edits)" }
             : hint,
         );
-      const fix = runError(ctx.values);
+      const fix = runError(laneValues(model, ctx.values));
       return [
         h("↑↓", "move"),
         h("e", "edit its preset", true),

@@ -69,7 +69,7 @@ export type AddMsg =
   | { type: "add/review" }
   | { type: "add/clear" }
   /** Check's "Create spool from this preset": the preset's file read into its profile, or why it can't be. */
-  | { type: "add/presetRead"; path: string; profile: FilamentProfile }
+  | { type: "add/presetRead"; path: string; profile: FilamentProfile; printers: string[] }
   | { type: "add/presetFailed"; path: string; error: string }
   /** Importing your 3DFilamentProfiles spools (tdfpCmds.ts). */
   | TdfpMsg;
@@ -111,8 +111,8 @@ export function addMsg(msg: AddMsg): AppMsg {
 export function presetProfileCmd(path: string, presetFolder: string): Cmd<AppMsg> {
   return async (dispatch) => {
     try {
-      const { profile } = await readPresetProfile(path, presetFolder);
-      dispatch(addMsg({ type: "add/presetRead", path, profile }));
+      const { profile, printers } = await readPresetProfile(path, presetFolder.trim());
+      dispatch(addMsg({ type: "add/presetRead", path, profile, printers }));
     } catch (err) {
       dispatch(addMsg({ type: "add/presetFailed", path, error: errorMessage(err) }));
     }
@@ -275,16 +275,20 @@ export function peekCmd(
   };
 }
 
-/** Remembers the printers, then syncs, streaming every event; a setup error asks for exit code 2. */
+/**
+ * Remembers the printers (unless told not to: a preset's lane runs for that preset's printers, not Settings'
+ * choice), then syncs, streaming every event; a setup error asks for exit code 2.
+ */
 export function runCmd(
   profiles: FilamentProfile[],
   values: FormValues,
   edits: ReadonlyMap<string, Edits>,
+  remember = true,
 ): Cmd<AppMsg> {
   return async (dispatch) => {
     const event = (e: SyncEvent) => dispatch(addMsg({ type: "add/runEvent", event: e }));
     try {
-      await saveTuiSettings({ printers: printersOf(values) });
+      if (remember) await saveTuiSettings({ printers: printersOf(values) });
     } catch (err) {
       event({ type: "warning", message: `Couldn't remember these printers: ${errorMessage(err)}` });
     }

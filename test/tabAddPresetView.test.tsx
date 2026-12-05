@@ -100,4 +100,52 @@ describe.each([
     expect(lines.at(-1)).toContain("A spool from a BambuStudio preset  Acme PLA Teal");
     expect(text).not.toContain("ticked");
   });
+
+  it("reviews the preset's own printer with its presets kept, whatever Settings says", () => {
+    const c = {
+      ...sized(columns, rows),
+      values: {
+        ...sized(columns, rows).values,
+        printerPreset: "Bambu Lab X1 Carbon 0.4 nozzle, Bambu Lab X1 Carbon 0.6 nozzle",
+        overwritePresets: true,
+      },
+    };
+    const reading = opened(c);
+    const read = addTab.update(
+      reading,
+      {
+        type: "add/presetRead",
+        path: PATH,
+        profile: profile({
+          colorName: "Teal",
+          labelWeight: 0,
+          coreWeight: 0,
+          filamentId: "PT000001",
+        }),
+        printers: ["Bambu Lab X1 Carbon 0.4 nozzle"],
+      },
+      c,
+    )[0];
+    // One row for the brand: no question, straight on to Review.
+    const reviewed = addTab.update(
+      read,
+      {
+        type: "add/weightsRead",
+        signature: read.weights.signature,
+        entries: parseSpoolWeightList("Acme - Plastic - 220g,220"),
+        warnings: [],
+        spooled: [],
+        remembered: {},
+      },
+      c,
+    )[0];
+    expect(reviewed.page).toBe("review");
+    const lines = screen(reviewed, c);
+    fits(lines, c);
+    const text = lines.join("\n");
+    expect(text).toContain("existing kept");
+    expect(text).not.toContain("replaced");
+    expect(lines.find((line) => line.includes("Printers"))).toMatch(/X1C 0\.4(?!, )/);
+    expect(text).not.toContain("0.6");
+  });
 });

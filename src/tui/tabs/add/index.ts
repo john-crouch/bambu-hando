@@ -11,7 +11,8 @@ export type { AddModel } from "./model.js";
 /*
  * Deep links (app/switchTab focus) this tab accepts: a filament ID, or "id:<filamentId>|name:<name>" (Find opens on
  * it, ticked), or "3dfp" (Find opens on your 3DFilamentProfiles spools), or "preset:<file>" (Check's "Create spool
- * from this preset": Weights, then Review and Run, take that preset's profile alone; Find's ticks stay).
+ * from this preset": Weights, then Review and Run, take that preset's profile alone, for its own printers and
+ * never overwriting; Find's ticks stay).
  */
 
 export const addTab: TabModule<AddModel> = {
