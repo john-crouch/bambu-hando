@@ -122,6 +122,16 @@ describe("profileFromPreset", () => {
     expect(without("filament_type")).toThrow(/no material/);
     expect(without("nozzle_temperature_range_low")).toThrow(/no nozzle temperature range/);
     expect(without("name", `Silk, Gold @${X1C_04}`)).toThrow(/comma/);
+    // The name goes into SpoolEase's list as it is: a line break would start a row of its own.
+    for (const name of [
+      "Acme\nPLA",
+      "Acme\rPLA",
+      "Acme\u0000PLA",
+      "Acme\u001b[2JPLA",
+      "Acme\u0085PLA",
+      "Acme\u202ePLA",
+    ])
+      expect(without("name", `${name} @${X1C_04}`)).toThrow(/control character/);
     expect(without("inherits", "Generic PLA @BBL X1C")).toThrow(/inherits/);
   });
 });

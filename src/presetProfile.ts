@@ -23,6 +23,10 @@ function number(value: unknown): number | undefined {
   return text !== "" && Number.isFinite(n) ? n : undefined;
 }
 
+/** C0 and C1 control characters and bidi overrides: none belongs in a filament's name. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point.
+const UNSAFE_NAME = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
+
 /** Whether a name starts with a word, ignoring case: "Acme PLA Red" starts with "acme". */
 function startsWithWord(name: string, word: string): boolean {
   return (
@@ -74,6 +78,9 @@ export function profileFromPreset(preset: Preset, path: string): FilamentProfile
   // SpoolEase splits each custom filament row on every comma (view_model.rs).
   if (name.includes(","))
     throw new Error("its name has a comma, which SpoolEase's list can't hold");
+  // The name goes into that list and onto screens as it is: a line break would start a row of its own.
+  if (UNSAFE_NAME.test(name))
+    throw new Error("its name has a control character, which SpoolEase's list can't hold");
   const material = first(preset.filament_type);
   if (!material) throw new Error("it has no material (filament_type)");
   const range = nozzleRange(preset);
