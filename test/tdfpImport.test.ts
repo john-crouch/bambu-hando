@@ -15,7 +15,13 @@ import {
 } from "../src/filamentProfiles.js";
 import type { SpoolEaseConnection, SpoolRecord } from "../src/spoolease.js";
 import { NO_FINGERPRINT } from "../src/spoolLinks.js";
-import { applyImport, hasCalibration, importProfile, prepareImport } from "../src/tdfpImport.js";
+import {
+  applyImport,
+  hasCalibration,
+  importProfile,
+  prepareImport,
+  recheckImport,
+} from "../src/tdfpImport.js";
 import { baseFilamentDir, installBambuStudio, X1C_04, X1C_06 } from "./bambuStudioSetup.js";
 import {
   type FilamentProfilesServer,
@@ -295,6 +301,54 @@ describe("prepareImport", () => {
       ["TWIN", 250],
     ]);
     expect(prepared.refused).toEqual([]);
+  });
+
+  describe("recheckImport", () => {
+    const linkOf = (spoolease: string, tdfp: string) => ({
+      spoolease,
+      tdfp,
+      agreed: null,
+      tag: null,
+      linkedAt: NOW.toISOString(),
+      fingerprint: NO_FINGERPRINT,
+    });
+    const reviewed = () =>
+      prepareImport({
+        ...base,
+        codes: ["izDGMo7fU", "OTHER"],
+        tdfp: [tdSpool(), tdSpool({ shortCode: "OTHER", filamentId: 7, color: "Blue" })],
+        links: [],
+        spoolease: [],
+      });
+
+    it("keeps what nothing changed", async () => {
+      const prepared = await reviewed();
+      expect(recheckImport(prepared, [], [])).toEqual({ prepared, dropped: [] });
+    });
+
+    it("drops a spool linked since the review, keeping the rest", async () => {
+      const prepared = await reviewed();
+      const rechecked = recheckImport(prepared, [linkOf("5", "izDGMo7fU")], []);
+      expect(rechecked.prepared.items.map((item) => item.spool.shortCode)).toEqual(["OTHER"]);
+      expect(rechecked.dropped).toEqual([
+        { item: prepared.items[0], reason: "already linked to SpoolEase spool #5" },
+      ]);
+      expect(rechecked.prepared.refused).toEqual([
+        { code: "izDGMo7fU", reason: "already linked to SpoolEase spool #5" },
+      ]);
+    });
+
+    it("drops a spool whose filament got an unlinked SpoolEase spool since; a linked one doesn't count", async () => {
+      const prepared = await reviewed();
+      expect(recheckImport(prepared, [linkOf("3", "ELSEWHERE")], [seSpool()]).dropped).toEqual([]);
+      const rechecked = recheckImport(prepared, [], [seSpool()]);
+      expect(rechecked.dropped.map((d) => [d.item.spool.shortCode, d.reason])).toEqual([
+        [
+          "izDGMo7fU",
+          "SpoolEase spool #3 is already this filament (Pf06dde9): link it with `bambu-hando 3dfp sync --link 3=izDGMo7fU`",
+        ],
+      ]);
+    });
   });
 });
 

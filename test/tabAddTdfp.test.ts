@@ -9,7 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { connectFilamentProfiles } from "../src/filamentProfilesConnect.js";
 import { configDir } from "../src/paths.js";
-import { linksPath, NO_FINGERPRINT, saveLinks } from "../src/spoolLinks.js";
+import {
+  linksPath,
+  loadLinks,
+  NO_FINGERPRINT,
+  type SpoolLink,
+  saveLinks,
+} from "../src/spoolLinks.js";
 import { syncLockPath } from "../src/syncLock.js";
 import { press } from "../src/tui/core/keys.js";
 import type { AppMsg, Ctx } from "../src/tui/core/types.js";
@@ -338,6 +344,54 @@ describe("importing", () => {
     expect(d.of("app/toast")).toMatchObject([{ tone: "failed" }]);
     // Not imported: it stays on the list, ticked, for another try.
     expect(d.model.tdfp.list.rows.map((r) => r.spool.shortCode)).toContain("izDGMo7fU");
+  });
+
+  it("a checks again under the lock: a spool a sync linked since the review isn't imported twice", async () => {
+    await linkOne();
+    const d = openTdfp(driver(context()));
+    await d.settle();
+    await d.key(key("space"), key("right")).settle();
+    // A CLI sync linked the reviewed spool to SpoolEase spool #5 after the review was read.
+    const api = await connectFilamentProfiles();
+    const { links } = await loadLinks(linksPath(), api.account, "127.0.0.1");
+    const synced = { ...links[0], spoolease: "5", tdfp: "izDGMo7fU" } as SpoolLink;
+    await saveLinks(linksPath(), api.account, "127.0.0.1", [...links, synced]);
+    await d.key(key("a")).settle();
+    expect(spoolease.spools).toHaveLength(0);
+    await expect(readdir(baseFilamentDir(home))).rejects.toThrow();
+    expect(d.model.tdfp.run?.outcomes).toMatchObject([
+      {
+        code: "izDGMo7fU",
+        spoolId: null,
+        error: "Changed since the review: already linked to SpoolEase spool #5",
+      },
+    ]);
+    const [finished] = d.of("app/runFinished");
+    expect(finished?.summary).toMatchObject({ ok: false, exitCode: 1 });
+    expect((await loadLinks(linksPath(), api.account, "127.0.0.1")).links).toEqual([
+      ...links,
+      synced,
+    ]);
+  });
+
+  it("a checks again under the lock: a spool whose filament SpoolEase got since isn't imported", async () => {
+    const d = openTdfp(driver(context()));
+    await d.settle();
+    await d.key(key("space"), key("right")).settle();
+    spoolease.spools = [
+      { id: "3", material_type: "PETG", brand: "SUNLU", slicer_filament: "Pf06dde9" },
+    ];
+    await d.key(key("a")).settle();
+    expect(spoolease.spools).toHaveLength(1);
+    expect(d.model.tdfp.run?.outcomes).toMatchObject([
+      {
+        code: "izDGMo7fU",
+        spoolId: null,
+        error: expect.stringMatching(
+          /^Changed since the review: SpoolEase spool #3 is already this filament/,
+        ),
+      },
+    ]);
   });
 
   it("a while a sync holds the lock imports nothing and asks exit 2; the lock is left to its holder", async () => {

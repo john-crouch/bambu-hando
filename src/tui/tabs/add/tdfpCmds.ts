@@ -19,6 +19,7 @@ import {
   prepareFromApi,
   previewImport,
   readImportBasis,
+  recheckPrepared,
   saveImportLinks,
 } from "../../../tdfpImportSession.js";
 import { saveTuiSettings } from "../../../tuiSettings.js";
@@ -216,7 +217,9 @@ function exitCodeOf(err: unknown): 1 | 2 {
 /**
  * Remembers the printers, then imports (presets and custom filaments through runSync, a spool per 3DFP spool, the
  * SpoolEase IDs on 3DFP) streaming its stages, and adds the links to the link book as it is by then; the import and
- * the links' save hold the sync lock, so a CLI sync or import never runs at the same time.
+ * the links' save hold the sync lock, so a CLI sync or import never runs at the same time. Under the lock, the
+ * review is checked again first: a spool linked since, or whose filament SpoolEase got a spool of since, isn't
+ * imported, and its outcome says why.
  */
 export function tdfpApplyCmd(prepared: PreparedImport, values: FormValues): Cmd<AppMsg> {
   return async (dispatch) => {
@@ -235,9 +238,20 @@ export function tdfpApplyCmd(prepared: PreparedImport, values: FormValues): Cmd<
     }
     try {
       const api = await connectFilamentProfiles();
-      const applied = await withSyncLock(async () => {
-        await api.ledger.ensure(Math.ceil(prepared.items.length / MAX_BULK_UPDATES));
-        const imported = await applyImport(prepared, {
+      const { applied, notImported } = await withSyncLock(async () => {
+        // The review was read before the lock: what another run linked or made since isn't imported again.
+        const rechecked = await recheckPrepared(api, connection, prepared);
+        const notImported: ImportOutcome[] = rechecked.dropped.map(({ item, reason }) => ({
+          code: item.spool.shortCode,
+          item,
+          spoolId: null,
+          error: `Changed since the review: ${reason}`,
+          warning: null,
+        }));
+        const current = rechecked.prepared;
+        if (current.items.length === 0) return { applied: null, notImported };
+        await api.ledger.ensure(Math.ceil(current.items.length / MAX_BULK_UPDATES));
+        const imported = await applyImport(current, {
           sync: {
             presetFolder: values.presetFolder.trim(),
             printers: printersOf(values),
@@ -260,14 +274,21 @@ export function tdfpApplyCmd(prepared: PreparedImport, values: FormValues): Cmd<
             );
           }
         }
-        return imported;
+        return { applied: imported, notImported };
       });
+      // In the review's order, the spools dropped by the re-check among them.
+      const byCode = new Map(
+        [...(applied?.outcomes ?? []), ...notImported].map((outcome) => [outcome.code, outcome]),
+      );
       dispatch(
         addMsg({
           type: "add/tdfpApplied",
-          outcomes: applied.outcomes.map(outcomeOf),
-          calls: applied.calls,
-          wrotePresets: applied.sync.results.some((r) => r.bambuStatus === "written"),
+          outcomes: prepared.items.flatMap((item) => {
+            const outcome = byCode.get(item.spool.shortCode);
+            return outcome ? [outcomeOf(outcome)] : [];
+          }),
+          calls: applied?.calls ?? 0,
+          wrotePresets: applied?.sync.results.some((r) => r.bambuStatus === "written") ?? false,
           warnings,
         }),
       );
