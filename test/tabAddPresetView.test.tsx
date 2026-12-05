@@ -147,5 +147,27 @@ describe.each([
     expect(text).not.toContain("replaced");
     expect(lines.find((line) => line.includes("Printers"))).toMatch(/X1C 0\.4(?!, )/);
     expect(text).not.toContain("0.6");
+    // Find's edits for the same filament aren't the lane's: it writes no preset, so its row isn't marked edited.
+    const planned = addTab.update(
+      reviewed,
+      {
+        type: "add/planRead",
+        seq: reviewed.review.seq,
+        plans: [
+          {
+            presets: 1,
+            existingPresets: 1,
+            nozzleRange: { low: 230, high: 250 },
+            filament: { state: "same", listed: "", becomes: "" },
+            spool: "create",
+          },
+        ],
+        warnings: [],
+      },
+      c,
+    )[0];
+    const findEdits = new Map([["PT000001", new Map([["filament_notes", { every: "Find's" }]])]]);
+    expect(screen({ ...planned, planEdits: findEdits, preset: null }, c).join("\n")).toContain("✎");
+    expect(screen({ ...planned, planEdits: findEdits }, c).join("\n")).not.toContain("✎");
   });
 });

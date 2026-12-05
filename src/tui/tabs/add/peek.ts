@@ -8,7 +8,7 @@ import type { FormValues } from "../../core/values.js";
 import { plural, shortPrinter } from "../../ui/format.js";
 import { type AddLine, type FindDetail, findDetail, materialsOf } from "./catalog.js";
 import { type AddMsg, peekCmd, peekConsoleCmd } from "./cmds.js";
-import { type AddModel, emptyPeek, findRow, sourcesOf } from "./model.js";
+import { type AddModel, emptyPeek, findRow, laneEdits, sourcesOf } from "./model.js";
 import { consoleOf, createsSpools, planBasis, printersOf, sameBasis } from "./targets.js";
 
 /** The highlighted color's profile, when Find shows one. */
@@ -35,7 +35,7 @@ export function peekStep(model: AddModel, ctx: Ctx): Step<AddModel> {
   }
   if (peek.console !== "loading" && !peek.plans.has(profile.filamentId)) {
     peek = { ...peek, plans: new Map(peek.plans).set(profile.filamentId, "loading") };
-    cmds.push(peekCmd(basis, profile, ctx.values, peek.state, model.planEdits));
+    cmds.push(peekCmd(basis, profile, ctx.values, peek.state, laneEdits(model)));
   }
   return [peek === model.peek ? model : { ...model, peek }, cmds];
 }

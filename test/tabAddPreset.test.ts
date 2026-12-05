@@ -235,6 +235,23 @@ describe("a spool from a preset", () => {
     expect(keys).toContain("a");
   });
 
+  it("leaves Find's preset edits for the same filament alone, and takes none of them", async () => {
+    const path = await presetFile();
+    const d = start();
+    const edits = new Map([["filament_notes", { every: "tuned in Find's review" }]]);
+    d.msg({ type: "add/planEdits", filamentId: "PT000001", edits });
+    d.msg(link(path));
+    await d.settle();
+    d.key(press("home"), press("enter"));
+    await d.settle();
+    expect(d.model.page).toBe("review");
+    d.key(press("a"));
+    await d.settle();
+    expect(d.model.run?.state).toBe("done");
+    expect(server.spools).toHaveLength(1);
+    expect(d.model.planEdits.get("PT000001")).toEqual(edits);
+  });
+
   it("keeps the preset with overwrite on in Settings: the run never replaces it", async () => {
     const path = await presetFile();
     const before = await readFile(path);

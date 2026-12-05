@@ -177,6 +177,14 @@ export interface PresetLane {
  * never overwrite, whatever Settings says, so the run keeps every preset as it is and writes none: only SpoolEase's
  * row and the spool. Otherwise the session's settings.
  */
+/**
+ * The preset edits a run, plan or peek takes: none for a preset's lane, which keeps every preset and writes none
+ * (e is off there), so Find's edits for the same filament stay Find's and the lane never ends them.
+ */
+export function laneEdits(model: AddModel): ReadonlyMap<string, Edits> {
+  return model.preset ? new Map() : model.planEdits;
+}
+
 export function laneValues(model: AddModel, values: FormValues): FormValues {
   const { preset } = model;
   if (!preset) return values;
