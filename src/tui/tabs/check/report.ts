@@ -142,7 +142,9 @@ export type ItemTarget =
   /** name, when known, lets Add search for a filament it can't find by ID. */
   | { kind: "add"; id: string; name?: string }
   | { kind: "spools"; id: string }
-  | { kind: "ids"; paths: string[] };
+  | { kind: "ids"; paths: string[] }
+  /** Create spool from this preset: Add opens at Weights on a profile read from the file. */
+  | { kind: "preset"; path: string };
 
 /** An item as the items pane draws it: the name apart from codes and printers, and what fixes it. */
 export interface ItemView {
@@ -157,6 +159,8 @@ export interface ItemView {
   spool?: string;
   /** A preset's files, one per printer. */
   files?: number;
+  /** The preset file a spool can be created from (s), when the item is a preset with an ID. */
+  preset?: string;
   target: ItemTarget | null;
 }
 
@@ -164,8 +168,18 @@ export interface ItemView {
 export function targetLabel(target: ItemTarget): string {
   if (target.kind === "ids") return "give it an ID";
   if (target.kind === "spools") return "show it in Spools";
+  if (target.kind === "preset") return SPOOL_FROM_PRESET_HINT;
   // Add opens on the filament, searches for it by name, or says how to import it: "sync" would promise too much.
   return "find it in Add";
+}
+
+/** The footer's words for creating a spool from a preset, and the palette's title for it. */
+export const SPOOL_FROM_PRESET_HINT = "create a spool";
+export const SPOOL_FROM_PRESET = "Create spool from this preset";
+
+/** Add's deep link for creating a spool from a preset: "preset:<the preset's file>". */
+export function presetFocus(path: string): string {
+  return `preset:${path}`;
 }
 
 /** Add's deep link for a filament: "id:<filament ID>|name:<name>" (the name without "|", left out when empty). */
@@ -181,7 +195,8 @@ const SPOOL = /^#(\S+) ?(.*)$/;
 
 /**
  * The presets behind the preset items, keyed by the item's text exactly as syncCheck writes it:
- * "<name> (<id>) · <printers>" for presets SpoolEase lacks, "<name> · <printers>" for presets without an ID.
+ * "<name> (<id>) · <printers>" for presets SpoolEase lacks or no spool uses, "<name> · <printers>" for presets
+ * without an ID.
  */
 function presetGroups(presets: readonly UserPreset[]): Map<string, UserPreset[]> {
   const byKey = new Map<string, UserPreset[]>();
@@ -233,6 +248,7 @@ function itemView(
         : plain;
     }
     case "presetsOnly":
+    case "presetsNoSpool":
     case "presetsNoId": {
       const group = groups.get(text);
       const first = group?.[0];
@@ -246,7 +262,12 @@ function itemView(
             code: first.filamentId,
             printers,
             files,
-            target: { kind: "add", id: first.filamentId, name: first.name },
+            preset: first.path,
+            // With SpoolEase's row there already, the spool is all that's missing.
+            target:
+              key === "presetsNoSpool"
+                ? { kind: "preset", path: first.path }
+                : { kind: "add", id: first.filamentId, name: first.name },
           }
         : {
             text,
@@ -273,6 +294,7 @@ export const SHORT_TITLES: Record<CheckSection["key"], string> = {
   unknownCode: "Spools of unknown filaments",
   badRows: "Misread filament rows",
   presetsOnly: "Presets SpoolEase lacks",
+  presetsNoSpool: "Presets without a spool",
   presetsNoId: "Presets without an ID",
   noCode: "Spools without a code",
 };
@@ -283,6 +305,7 @@ export const TINY_TITLES: Record<CheckSection["key"], string> = {
   unknownCode: "Unknown filament",
   badRows: "Misread rows",
   presetsOnly: "Not in SpoolEase",
+  presetsNoSpool: "No spool",
   presetsNoId: "No filament ID",
   noCode: "No filament code",
 };
@@ -399,7 +422,11 @@ export function offlineLines(
  */
 export function itemCount(section: CheckSection, items: readonly ItemView[]): string[] {
   if (items.length === 0) return ["none"];
-  if (section.key === "presetsOnly" || section.key === "presetsNoId") {
+  if (
+    section.key === "presetsOnly" ||
+    section.key === "presetsNoSpool" ||
+    section.key === "presetsNoId"
+  ) {
     const files = items.reduce((sum, item) => sum + (item.files ?? 1), 0);
     const presets = plural(items.length, "preset");
     return files === items.length ? [presets] : [`${presets}, ${plural(files, "file")}`, presets];

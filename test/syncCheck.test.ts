@@ -123,6 +123,7 @@ describe("checkSync", () => {
       ["unknownCode", []],
       ["badRows", []],
       ["presetsOnly", []],
+      ["presetsNoSpool", []],
       ["presetsNoId", []],
       ["noCode", []],
     ]);
@@ -137,6 +138,41 @@ describe("checkSync", () => {
       problem: false,
       items: ["Studio Only (PA000009) · Printer A"],
     });
+  });
+
+  it("lists presets SpoolEase knows but no spool uses once per filament, across printers, as notes", () => {
+    const withRow = `${csv}\r\nPA000005,Spare PLA Blue,200,220,PLA`;
+    const more = [
+      ...presets,
+      { name: "Spare PLA Blue", filamentId: "PA000005", printer: "Printer A", path: "" },
+      { name: "Spare PLA Blue", filamentId: "PA000005", printer: "Printer B", path: "" },
+    ];
+    const report = checkSync({
+      presets: more,
+      csv: withRow,
+      spools: [spool({ slicerFilament: "PA000001" })],
+    });
+
+    expect(section("presetsNoSpool", report)).toMatchObject({
+      problem: false,
+      items: ["Spare PLA Blue (PA000005) · Printer A, Printer B"],
+    });
+    expect(section("presetsNoSpool", report).why).toMatch(/don't own/);
+    expect(section("presetsNoSpool", report).why).toMatch(/Create spool from this preset/);
+  });
+
+  it("lists a preset without a spool in one preset section only", () => {
+    // Studio Only has no custom filament row, so no spool can use it either: it stays in presetsOnly alone.
+    const report = checkSync({ presets, csv, spools: [] });
+    const listed = report
+      .filter((s) => s.key.startsWith("presets"))
+      .flatMap((s) => s.items.map((item) => item.split(" (")[0]));
+
+    expect(section("presetsOnly", report).items).toEqual(["Studio Only (PA000009) · Printer A"]);
+    expect(section("presetsNoSpool", report).items).toEqual([
+      "Acme PLA Red (PA000001) · Printer A, Printer B",
+    ]);
+    expect(new Set(listed).size).toBe(listed.length);
   });
 
   it("lists presets without a filament ID once per filament, as notes", () => {

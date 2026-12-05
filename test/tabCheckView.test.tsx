@@ -163,7 +163,7 @@ describe.each([
     // What to check is said; the key that goes there is the footer's alone.
     expect(text).toContain("check the host");
     expect(text).not.toContain("enter open Settings");
-    const presets = screen({ ...MODEL, section: 4 }, offline).join("\n");
+    const presets = screen({ ...MODEL, section: 5 }, offline).join("\n");
     expect(presets).toContain("Rock");
   });
 
@@ -205,10 +205,43 @@ describe.each([
       rows,
       ready({ sections: checkSync({ presets, csv: "", spools: [] }), warnings: [], presets }),
     );
-    const noId = 4;
+    const noId = 5;
     const text = screen({ ...MODEL, section: noId }, ctx).join("\n");
     expect(text).not.toContain("BBL");
     expect(text).toContain("X1C, X1");
+  });
+
+  it("lists presets without a spool with their why, and fits", () => {
+    const presets = [
+      {
+        name: "Acme PLA Blue",
+        filamentId: "PA000002",
+        printer: "Bambu Lab X1 Carbon 0.4 nozzle",
+        path: "/p/b4.json",
+      },
+      {
+        name: "Acme PLA Blue",
+        filamentId: "PA000002",
+        printer: "Bambu Lab X1 Carbon 0.6 nozzle",
+        path: "/p/b6.json",
+      },
+    ];
+    const csv = "PA000002,Acme PLA Blue,190,230,PLA\r\n";
+    const value = { sections: checkSync({ presets, csv, spools: [] }), warnings: [], presets };
+    const ctx = sized(columns, rows, ready(value));
+    const index = value.sections.findIndex((s) => s.key === "presetsNoSpool");
+    for (const focus of ["sections", "items"] as const) {
+      const lines = screen({ ...MODEL, section: index, focus }, ctx);
+      fits(lines, ctx);
+      expect(lines).toHaveLength(ctx.bodyRows);
+      const text = lines.join("\n");
+      expect(text).toContain("Acme PLA Blue");
+      expect(text).toContain("don't own");
+      expect(text).not.toMatch(/Presets…|No sp…/);
+      if (columns >= 80) expect(text).toContain("X1C 0.4, 0.6");
+    }
+    const sections = screen({ ...MODEL, section: index }, ctx).join("\n");
+    expect(sections).toContain(columns >= 100 ? "Presets without a spool" : "No spool");
   });
 
   it("says an empty section has nothing in it", () => {

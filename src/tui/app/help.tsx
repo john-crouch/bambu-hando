@@ -27,7 +27,7 @@ export const TAB_ABOUT: Record<TabId, string> = {
   presets:
     "Your own BambuStudio filament presets, grouped by filament ID. Open one to change its settings; you see every change, and every preset it saves to, before anything is written.",
   check:
-    "Whether BambuStudio and SpoolEase agree: presets the console doesn't know, codes without a preset, spools whose filament is missing, each with how to fix it. Nothing changes until you ask.",
+    "Whether BambuStudio and SpoolEase agree: presets the console doesn't know, codes without a preset, spools whose filament is missing, each with how to fix it. A preset no spool uses can become one: Create spool from this preset opens Add at the empty spool weight. Nothing changes until you ask.",
   settings:
     "Where presets go and for which printers, how to reach the SpoolEase console, how labels print and where filaments are imported from. Changes apply to this session right away.",
 };

@@ -103,6 +103,7 @@ describe("the report", () => {
       ["unknownCode", 0, "ok"],
       ["badRows", 0, "ok"],
       ["presetsOnly", 0, "ok"],
+      ["presetsNoSpool", 0, "ok"],
       ["presetsNoId", 1, "note"],
       ["noCode", 1, "note"],
     ]);
@@ -135,9 +136,9 @@ describe("the report", () => {
   it("moves between sections and keeps the cursor when the check comes back", async () => {
     const h = await loaded();
     await h.press("down", "down", "end");
-    expect(h.model.section).toBe(5);
+    expect(h.model.section).toBe(6);
     await h.dispatch({ type: "app/loaded", resource: "check", result: h.ctx.resources.check });
-    expect(h.model.section).toBe(5);
+    expect(h.model.section).toBe(6);
     await h.press("home");
     expect(h.model.section).toBe(0);
   });

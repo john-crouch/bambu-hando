@@ -31,6 +31,9 @@ import {
   itemViews,
   NARROW_BELOW,
   needsConsole,
+  presetFocus,
+  SPOOL_FROM_PRESET,
+  SPOOL_FROM_PRESET_HINT,
   sectionIndex,
   targetLabel,
 } from "./report.js";
@@ -136,8 +139,20 @@ function idsKey(model: CheckModel, ids: IdsPage, key: KeyPress, ctx: Ctx): Step<
 /** Where an item's fix is: another tab (a deep link), or the ID review here. */
 function goToFix(model: CheckModel, target: ItemTarget, ctx: Ctx): Step<CheckModel> {
   if (target.kind === "ids") return openIds(model, ctx, target.paths);
+  if (target.kind === "preset") return spoolFromPreset(model, target.path);
   const focus = target.kind === "add" ? addFocus(target) : target.id;
   return step(model, send<AppMsg>({ type: "app/switchTab", tab: target.kind, focus }));
+}
+
+/** Create spool from this preset: Add opens at Weights on a profile it reads from the preset's file. */
+function spoolFromPreset(model: CheckModel, path: string): Step<CheckModel> {
+  return step(model, send<AppMsg>({ type: "app/switchTab", tab: "add", focus: presetFocus(path) }));
+}
+
+/** The preset file of the highlighted item a spool can be created from, when items are focused on one. */
+function presetOfItem(model: CheckModel, ctx: Ctx): string | null {
+  if (model.page !== "report" || model.focus !== "items") return null;
+  return currentItems(model, ctx)[model.item]?.preset ?? null;
 }
 
 /** The highlighted section's items to act on; none for a section the console couldn't tell about. */
@@ -180,6 +195,8 @@ function reportKey(model: CheckModel, key: KeyPress, ctx: Ctx): Step<CheckModel>
   const items = currentItems(model, ctx);
   if (model.focus === "items") {
     if (key.name === "esc" || key.name === "left") return step({ ...model, focus: "sections" });
+    const preset = presetOfItem(model, ctx);
+    if (typed === "s") return preset ? spoolFromPreset(model, preset) : step(model);
     const target = items[model.item]?.target;
     if (key.name === "enter") return target ? goToFix(model, target, ctx) : step(model);
     const moved = moveCursor(model.item, key, items.length, shownItems(model, ctx));
@@ -280,6 +297,10 @@ function update(model: CheckModel, msg: AppMsg | TabMsg, ctx: Ctx): Step<CheckMo
       return idsWritten(model, msg.results as IdFixResult[]);
     case "check/recheck":
       return consoleConfigured(ctx) ? step(model, loadCheck(true)) : step(model);
+    case "check/spoolFromPreset": {
+      const preset = presetOfItem(model, ctx);
+      return preset ? spoolFromPreset(model, preset) : step(model);
+    }
     case "check/fix": {
       const [next, cmds] = openIds(model, ctx);
 
@@ -320,9 +341,15 @@ function hints(model: CheckModel, ctx: Ctx): Hint[] {
   if (model.focus === "items") {
     const item = currentItems(model, ctx)[model.item];
     const target = item?.target;
+    // Where enter already creates the spool, s would say the same action twice.
+    const spool: Hint[] =
+      item?.preset && target?.kind !== "preset"
+        ? [{ keys: "s", label: SPOOL_FROM_PRESET_HINT }]
+        : [];
     return [
       { keys: "↑↓", label: "move" },
       ...(target ? [{ keys: "enter", label: targetLabel(target), primary: true }] : []),
+      ...spool,
       // Below NARROW_BELOW the sections pane is hidden meanwhile: esc is the way back to it.
       {
         keys: "esc",
@@ -350,6 +377,16 @@ function busy(model: CheckModel): string | null {
 function commands(model: CheckModel, ctx: Ctx): PaletteCommand[] {
   if (!consoleConfigured(ctx)) return [];
   return [
+    ...(presetOfItem(model, ctx)
+      ? [
+          {
+            title: SPOOL_FROM_PRESET,
+            detail: "Check",
+            keys: "s",
+            msg: toTab("check", { type: "check/spoolFromPreset" }),
+          },
+        ]
+      : []),
     // Checking again is the shell's Data reload; this tab only adds what it alone can do.
     ...(fixesNow(ctx).length || model.ids?.running
       ? [
