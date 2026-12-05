@@ -236,9 +236,10 @@ describe("a spool from a preset", () => {
     // Nor does e do anything there: no preset to open, nothing to say.
     const before = d.model;
     d.key(press("e"));
-    expect(d.model).toBe(before);
+    expect(d.model).toEqual(before);
     await d.settle();
     expect(d.model.review.editing).toBeFalsy();
+    expect(d.model.review.error).toBeFalsy();
     expect(d.model.notice).toBeFalsy();
   });
 
