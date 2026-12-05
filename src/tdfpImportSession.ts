@@ -171,13 +171,14 @@ export async function recheckPrepared(
   api: FilamentProfilesConnection,
   target: SpoolEaseConnection,
   prepared: PreparedImport,
-): Promise<{ prepared: PreparedImport; dropped: DroppedItem[] }> {
+): Promise<{ prepared: PreparedImport; dropped: DroppedItem[]; warning: string | null }> {
   const client = new SpoolEaseClient(target);
   // A wrong key reads as an empty list, which would hide a spool made since.
   await checkKey(client);
   const spoolease = await client.listSpools();
-  const { links } = await loadLinks(linksPath(), api.account, target.host);
-  return recheckImport(prepared, links, spoolease);
+  // An unreadable link file reads as no links, so nothing linked since can be seen: the warning says so.
+  const { links, warning } = await loadLinks(linksPath(), api.account, target.host);
+  return { ...recheckImport(prepared, links, spoolease), warning };
 }
 
 /**

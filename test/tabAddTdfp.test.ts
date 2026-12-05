@@ -374,6 +374,18 @@ describe("importing", () => {
     ]);
   });
 
+  it("a says so when the re-check finds the link file unreadable", async () => {
+    const d = openTdfp(driver(context()));
+    await d.settle();
+    await d.key(key("space"), key("right")).settle();
+    await mkdir(dirname(linksPath()), { recursive: true });
+    await writeFile(linksPath(), "{not json", "utf-8");
+    await d.key(key("a")).settle();
+    expect(d.model.tdfp.run?.warnings).toContainEqual(
+      expect.stringMatching(/^The spool link file .* can't be read/),
+    );
+  });
+
   it("a checks again under the lock: a spool whose filament SpoolEase got since isn't imported", async () => {
     const d = openTdfp(driver(context()));
     await d.settle();

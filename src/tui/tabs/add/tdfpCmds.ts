@@ -241,6 +241,8 @@ export function tdfpApplyCmd(prepared: PreparedImport, values: FormValues): Cmd<
       const { applied, notImported } = await withSyncLock(async () => {
         // The review was read before the lock: what another run linked or made since isn't imported again.
         const rechecked = await recheckPrepared(api, connection, prepared);
+        if (rechecked.warning)
+          warnings.push(rechecked.warning.charAt(0).toUpperCase() + rechecked.warning.slice(1));
         const notImported: ImportOutcome[] = rechecked.dropped.map(({ item, reason }) => ({
           code: item.spool.shortCode,
           item,
