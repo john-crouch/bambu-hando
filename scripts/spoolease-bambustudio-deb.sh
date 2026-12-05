@@ -144,8 +144,13 @@ checkout_tag() {
     git clone --quiet --depth 1 --branch "$tag" "$remote" "$src"
     return
   fi
-  log "Fetching $tag into $src"
   git -C "$src" remote set-url origin "$remote"
+  # Already there: leave the tree alone, since a fresh checkout resets version.inc and recompiles.
+  if [[ "$(git -C "$src" rev-parse HEAD)" == "$(git -C "$src" rev-parse --verify --quiet "refs/tags/$tag^{commit}")" ]]; then
+    log "$src is already at $tag"
+    return
+  fi
+  log "Fetching $tag into $src"
   git -C "$src" fetch --quiet --depth 1 origin tag "$tag"
   git -C "$src" checkout --quiet --force --detach "refs/tags/$tag"
   git -C "$src" clean --quiet -fd
@@ -153,7 +158,7 @@ checkout_tag() {
 
 build() {
   local tag="" remote="$REMOTE_DEFAULT" workdir="${XDG_CACHE_HOME:-$HOME/.cache}/${PKG_NAME}" out=""
-  local skip_apt="" clean="" install=1 force="" version installed src deb
+  local skip_apt="" clean="" install=1 force="" version installed src deb deps_tree deps_stamp build_flags
   while (($#)); do
     case "$1" in
     --tag) tag="${2:?--tag needs a value}"; shift 2 ;;
@@ -180,16 +185,34 @@ build() {
   fi
 
   mkdir -p "$workdir"
+  workdir="$(cd "$workdir" && pwd)"
   src="$workdir/src"
   checkout_tag "$remote" "$tag" "$src"
+  # Building deps (-d) reruns every dependency's update and install steps: only do it when deps/ changed.
+  # BambuStudio itself recompiles on every run anyway, since its configure stamps a compile time into a header.
+  deps_tree="$(git -C "$src" rev-parse HEAD:deps)"
+  deps_stamp="$workdir/deps.stamp"
+  build_flags="-s"
+  if [[ -n "$clean" || ! -f "$deps_stamp" || "$(cat "$deps_stamp")" != "$deps_tree" ]]; then
+    build_flags="-ds"
+  fi
   (
     cd "$src"
     if [[ -z "$skip_apt" ]]; then
       log "Installing build dependencies (sudo apt)"
       ./BuildLinux.sh -u
     fi
-    log "Building dependencies and BambuStudio (the first build takes a while)"
-    ./BuildLinux.sh -ds${clean:+c}
+    if [[ "$build_flags" == "-ds" ]]; then
+      log "Building dependencies and BambuStudio (the first build takes a while)"
+    else
+      log "Building BambuStudio (dependencies unchanged since the last build)"
+    fi
+    ./BuildLinux.sh "${build_flags}${clean:+c}"
+    printf '%s\n' "$deps_tree" >"$deps_stamp"
+    # BuildLinux.sh assembles build/package only on its way to an AppImage (-i); run that step alone.
+    log "Assembling build/package"
+    cd build
+    bash src/BuildLinuxImage.sh
   )
 
   deb="$(package_deb "$src/build/package" "$tag" "$out")"
