@@ -2,7 +2,7 @@
 // ABOUTME: Held while running, released after (a throw included), taken over from a dead holder, refused while one lives.
 
 import { spawnSync } from "node:child_process";
-import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -79,6 +79,66 @@ describe("withSyncLock", () => {
     for (const junk of ["", "not a pid\n", "0\n", "-1\n", "12abc\n"]) {
       await writeFile(path, junk, "utf-8");
       expect(await withSyncLock(async () => "ran", path)).toBe("ran");
+    }
+  });
+
+  it("lets exactly one of two runs racing for a dead holder's lock in, never both", async () => {
+    await mkdir(dir, { recursive: true });
+    const dead = deadPid();
+    for (let round = 0; round < 40; round += 1) {
+      await writeFile(path, `${dead}\n`, "utf-8");
+      let inside = 0;
+      let most = 0;
+      const run = async () => {
+        inside += 1;
+        most = Math.max(most, inside);
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        inside -= 1;
+        return "ran";
+      };
+      const results = await Promise.allSettled([withSyncLock(run, path), withSyncLock(run, path)]);
+      expect(most).toBe(1);
+      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+      const refused = results.find((r) => r.status === "rejected");
+      expect(refused?.status === "rejected" && refused.reason).toBeInstanceOf(SyncLockedError);
+      await expect(readFile(path, "utf-8")).rejects.toThrow(/ENOENT/);
+    }
+    // No aside or temporary file is left behind.
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("sweeps a dead run's leftover files when it takes over, leaving a live run's", async () => {
+    await mkdir(dir, { recursive: true });
+    const dead = deadPid();
+    await writeFile(path, `${dead}\n`, "utf-8");
+    const leftovers = [`3dfp-sync.lock.${dead}-a1.tmp`, `3dfp-sync.lock.${dead}-b2.stale`];
+    const live = `3dfp-sync.lock.${process.ppid}-c3.tmp`;
+    const unrelated = "3dfp-links.json";
+    for (const name of [...leftovers, live, unrelated]) await writeFile(join(dir, name), "x");
+    await withSyncLock(async () => {}, path);
+    expect((await readdir(dir)).sort()).toEqual([live, unrelated].sort());
+  });
+
+  it("returns the run's result, or its error, when the lock can't be removed after", async () => {
+    await mkdir(dir, { recursive: true });
+    try {
+      const locked = () => chmod(dir, 0o500);
+      expect(
+        await withSyncLock(async () => {
+          await locked();
+          return "done";
+        }, path),
+      ).toBe("done");
+      await chmod(dir, 0o700);
+      await rm(path);
+      await expect(
+        withSyncLock(async () => {
+          await locked();
+          throw new Error("the run's own");
+        }, path),
+      ).rejects.toThrow("the run's own");
+    } finally {
+      await chmod(dir, 0o700);
     }
   });
 

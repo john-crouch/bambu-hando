@@ -2,8 +2,8 @@
 // ABOUTME: A file in the config folder holding the holder's pid: made exclusively, taken over when that process is gone.
 
 import { randomUUID } from "node:crypto";
-import { link, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { link, mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 
 import { configDir, tildePath } from "./paths.js";
 
@@ -45,13 +45,54 @@ function isAlive(pid: number): boolean {
 }
 
 const missing = (err: unknown) => (err as NodeJS.ErrnoException).code === "ENOENT";
+const ignore = () => {};
 
-async function readHolder(path: string): Promise<number | null | "gone"> {
+/** The lock file's text; null when there's none. */
+async function readText(path: string): Promise<string | null> {
   try {
-    return holderOf(await readFile(path, "utf-8"));
+    return await readFile(path, "utf-8");
   } catch (err) {
-    if (missing(err)) return "gone";
+    if (missing(err)) return null;
     throw err;
+  }
+}
+
+/** A file of its own beside the lock, named for this process: `<lock>.<pid>-<uuid>.<kind>`. */
+const ownFile = (path: string, kind: "tmp" | "stale") =>
+  `${path}.${process.pid}-${randomUUID()}.${kind}`;
+
+/** Removes what runs that died left beside the lock (their own files, by the pid in the name). Best effort. */
+async function sweep(path: string): Promise<void> {
+  const prefix = `${basename(path)}.`;
+  const names = await readdir(dirname(path)).catch(() => [] as string[]);
+  for (const name of names) {
+    if (!name.startsWith(prefix)) continue;
+    const pid = /^(\d+)-[^/]+\.(tmp|stale)$/.exec(name.slice(prefix.length))?.[1];
+    if (pid && Number(pid) !== process.pid && !isAlive(Number(pid)))
+      await unlink(join(dirname(path), name)).catch(ignore);
+  }
+}
+
+/**
+ * Takes a dead holder's lock (`seen` is what it held) by moving it aside: true when the moved file is still that
+ * lock. When another run took it over meanwhile, its lock is put back and SyncLockedError names that run.
+ */
+async function takeOver(path: string, seen: string): Promise<boolean> {
+  const aside = ownFile(path, "stale");
+  try {
+    await rename(path, aside);
+  } catch (err) {
+    if (missing(err)) return false;
+    throw err;
+  }
+  try {
+    const moved = await readFile(aside, "utf-8");
+    if (moved === seen) return true;
+    // EEXIST: yet another run holds it by now. Either way, this one leaves it be.
+    await link(aside, path).catch(ignore);
+    throw new SyncLockedError(holderOf(moved), path);
+  } finally {
+    await unlink(aside).catch(ignore);
   }
 }
 
@@ -61,7 +102,7 @@ async function readHolder(path: string): Promise<number | null | "gone"> {
  */
 async function acquire(path: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  const mine = `${path}.${process.pid}-${randomUUID()}.tmp`;
+  const mine = ownFile(path, "tmp");
   await writeFile(mine, `${process.pid}\n`, { encoding: "utf-8", mode: 0o600 });
   try {
     for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
@@ -71,26 +112,30 @@ async function acquire(path: string): Promise<void> {
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       }
-      const holder = await readHolder(path);
-      if (holder === "gone") continue;
+      const seen = await readText(path);
+      if (seen === null) continue;
+      const holder = holderOf(seen);
       if (holder !== null && isAlive(holder)) throw new SyncLockedError(holder, path);
-      // The holder is gone (or the file names none): take it over.
-      await unlink(path).catch((err: unknown) => {
-        if (!missing(err)) throw err;
-      });
+      // The holder is gone (or the file names none): take it over, then clear what that run left.
+      if (await takeOver(path, seen)) await sweep(path);
     }
     throw new SyncLockedError(null, path);
   } finally {
-    await unlink(mine).catch(() => {});
+    await unlink(mine).catch(ignore);
   }
 }
 
-/** Removes the lock, unless another run took it over meanwhile. */
+/**
+ * Removes the lock, unless another run took it over meanwhile. Never throws, so the run's own result or error stands:
+ * a lock it couldn't remove still names this process, and is taken over once the process is gone.
+ */
 async function release(path: string): Promise<void> {
-  if ((await readHolder(path)) !== process.pid) return;
-  await unlink(path).catch((err: unknown) => {
-    if (!missing(err)) throw err;
-  });
+  try {
+    const text = await readText(path);
+    if (text !== null && holderOf(text) === process.pid) await unlink(path);
+  } catch {
+    // Left in place: see above.
+  }
 }
 
 /** Runs `run` holding the sync lock, releasing it however `run` ends. */
