@@ -8,9 +8,9 @@ import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { main } from "../src/cli.js";
+import { accountId } from "../src/filamentProfilesCache.js";
 import { configDir } from "../src/paths.js";
 import { removeSecret, SECRETS, storeSecret } from "../src/secrets.js";
-import { NO_FINGERPRINT } from "../src/spoolLinks.js";
 import { rememberConsole } from "../src/tuiSettings.js";
 import { installSpoolEaseConfig } from "./bambuStudioSetup.js";
 import {
@@ -119,7 +119,8 @@ describe("bambu-hando 3dfp sync", () => {
   const writes = () =>
     tdfp.requests.filter((r) => r.method !== "GET").map((r) => [r.method, r.path, r.body]);
   const linkFile = () => join(configDir(process.platform, home, {}), "3dfp-links.json");
-  const savedLinks = async () => JSON.parse(await readFile(linkFile(), "utf-8")).books[0].links;
+  const savedBook = async () => JSON.parse(await readFile(linkFile(), "utf-8")).books[0];
+  const savedLinks = async () => (await savedBook()).links;
 
   it("shows the plan on a dry run and changes nothing", async () => {
     const { code, stdout, stderr } = await sync("--dry-run");
@@ -157,6 +158,7 @@ describe("bambu-hando 3dfp sync", () => {
   });
 
   it("links, pushes the weight and tag in one call, and keeps the link privately", async () => {
+    spoolease.spools = [seSpool({ added_time: "1731600000" })];
     answer = true;
     const { code, stdout } = await sync();
     expect(code).toBe(0);
@@ -184,8 +186,17 @@ describe("bambu-hando 3dfp sync", () => {
         agreed: { spoolease: 564, tdfp: 564 },
         tag: "04A1B2C3D4E5F6",
         linkedAt: "2026-11-15T13:00:00.000Z",
-        fingerprint: NO_FINGERPRINT,
+        fingerprint: {
+          slicerFilament: "P4840583",
+          addedTime: 1_731_600_000,
+          filamentId: 101,
+          spooleaseGrams: 564,
+          tdfpGrams: 564,
+        },
       },
+    ]);
+    expect((await savedBook()).filaments).toEqual([
+      { code: "P4840583", filamentId: 101, how: "linked", at: "2026-11-15T13:00:00.000Z" },
     ]);
     expect((await stat(linkFile())).mode & 0o777).toBe(0o600);
 
@@ -210,6 +221,45 @@ describe("bambu-hando 3dfp sync", () => {
       /The unreadable spool link file was kept as .*3dfp-links\.json\.damaged-/,
     );
     expect(await savedLinks()).toHaveLength(1);
+  });
+
+  it("upgrades a version 1 book in place when nothing changes, filling its fingerprints and filament links", async () => {
+    tdfp.spools = [serverSpool({ remaining_grams: 564, external_id: "spoolease:1" })];
+    await mkdir(dirname(linkFile()), { recursive: true });
+    const v1Link = {
+      spoolease: "1",
+      tdfp: "ABC123",
+      agreed: { spoolease: 564, tdfp: 564 },
+      tag: "04A1B2C3D4E5F6",
+      linkedAt: "2026-11-01T10:00:00.000Z",
+    };
+    const other = { account: "someone-else", console: "elsewhere", links: [v1Link] };
+    const account = accountId(TEST_API_KEY);
+    const ours = { account, console: "127.0.0.1", links: [v1Link] };
+    await writeFile(linkFile(), JSON.stringify({ version: 1, books: [other, ours] }), "utf-8");
+
+    const { stdout } = await sync();
+    expect(stdout).toMatch(/\nNothing to change\.\n$/);
+    expect(writes()).toEqual([]);
+    const saved = JSON.parse(await readFile(linkFile(), "utf-8"));
+    expect(saved.version).toBe(2);
+    expect(saved.books[0]).toMatchObject({ account: "someone-else", links: [v1Link] });
+    expect(saved.books[1]).toMatchObject({
+      account,
+      links: [
+        {
+          ...v1Link,
+          fingerprint: {
+            slicerFilament: "P4840583",
+            addedTime: null,
+            filamentId: 101,
+            spooleaseGrams: 564,
+            tdfpGrams: 564,
+          },
+        },
+      ],
+      filaments: [{ code: "P4840583", filamentId: 101, how: "linked" }],
+    });
   });
 
   it("applies without asking with --yes", async () => {
@@ -315,6 +365,9 @@ describe("bambu-hando 3dfp sync", () => {
     ]);
     expect(await savedLinks()).toMatchObject([
       { spoolease: "1", tdfp: "NEW001", tag: "04A1B2C3D4E5F6" },
+    ]);
+    expect((await savedBook()).filaments).toEqual([
+      { code: "P4840583", filamentId: 101, how: "added", at: "2026-11-15T13:00:00.000Z" },
     ]);
   });
 

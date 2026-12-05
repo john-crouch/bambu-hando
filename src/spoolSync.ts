@@ -15,7 +15,13 @@ import {
 } from "./filamentProfiles.js";
 import type { SpoolRecord } from "./spoolease.js";
 import { remainingGrams } from "./spoolInventory.js";
-import { externalIdFor, externalIdIsOurs, NO_FINGERPRINT, type SpoolLink } from "./spoolLinks.js";
+import {
+  externalIdFor,
+  externalIdIsOurs,
+  type FilamentLink,
+  type SpoolFingerprint,
+  type SpoolLink,
+} from "./spoolLinks.js";
 
 /** Weights closer than this count as the same: scales and rounding wobble by a few grams. */
 export const WEIGHT_TOLERANCE_G = 5;
@@ -217,6 +223,22 @@ function rowChanges(row: SyncRow): boolean {
   );
 }
 
+/** What both records show once the sync is done: 3DFP's grams are SpoolEase's when they're sent. */
+function fingerprintOf(
+  spool: SpoolRecord,
+  filamentId: number,
+  spooleaseGrams: number | null,
+  tdfpGrams: number | null,
+): SpoolFingerprint {
+  return {
+    slicerFilament: spool.slicerFilament || null,
+    addedTime: spool.addedTime,
+    filamentId,
+    spooleaseGrams,
+    tdfpGrams,
+  };
+}
+
 const byId = (a: SpoolRecord, b: SpoolRecord) =>
   Number(a.id) - Number(b.id) || a.id.localeCompare(b.id);
 
@@ -231,9 +253,11 @@ function linkedRow(
   const weight = weightVerdict(before?.agreed ?? null, left, tdfp.remainingGrams);
   const patch: SpoolPatch = {};
   let agreed = before?.agreed ?? null;
+  let tdfpGrams = tdfp.remainingGrams;
   if (weight.kind === "push") {
     patch.remainingGrams = weight.grams;
     agreed = { spoolease: weight.grams, tdfp: weight.grams };
+    tdfpGrams = weight.grams;
   } else if (weight.kind === "agree" && left !== null) {
     agreed = { spoolease: left, tdfp: tdfp.remainingGrams };
   }
@@ -252,7 +276,7 @@ function linkedRow(
     agreed,
     tag,
     linkedAt: before?.linkedAt ?? now.toISOString(),
-    fingerprint: { ...NO_FINGERPRINT },
+    fingerprint: fingerprintOf(spool, tdfp.filamentId, left, tdfpGrams),
   };
   return {
     kind: "linked",
@@ -447,6 +471,8 @@ export interface RowOutcome {
 export interface AppliedSync {
   /** The links to keep, in the plan's order: what was sent, or what was already there for rows whose calls failed. */
   links: SpoolLink[];
+  /** The filament each kept link and successful add shows its SpoolEase CSV code is, one per code, in the plan's order. */
+  filaments: FilamentLink[];
   /** One per row that needed API calls, in the plan's order. */
   outcomes: RowOutcome[];
   /** Requests sent: what the quota was charged. */
@@ -466,6 +492,7 @@ const unsentLink = (row: LinkedRow): SpoolLink => ({
   ...row.after,
   agreed: row.before?.agreed ?? null,
   tag: row.before?.tag ?? null,
+  fingerprint: { ...row.after.fingerprint, tdfpGrams: row.tdfp.remainingGrams },
 });
 
 /**
@@ -566,19 +593,32 @@ export async function applySync(
       agreed: row.grams === null ? null : { spoolease: row.grams, tdfp: row.grams },
       tag: row.tag,
       linkedAt: plan.now.toISOString(),
-      fingerprint: { ...NO_FINGERPRINT },
+      fingerprint: fingerprintOf(row.spool, row.filamentId, remainingGrams(row.spool), row.grams),
     };
     settle(row, link, { row, ok: true, error: null, created: code });
   }
 
   const links: SpoolLink[] = [];
   const outcomes: RowOutcome[] = [];
+  const filaments = new Map<string, FilamentLink>();
+  // A pair stands even when its update failed; an add counts once 3DFP made the spool.
+  const record = (spool: SpoolRecord, filamentId: number, how: FilamentLink["how"]) => {
+    if (spool.slicerFilament && !filaments.has(spool.slicerFilament))
+      filaments.set(spool.slicerFilament, {
+        code: spool.slicerFilament,
+        filamentId,
+        how,
+        at: plan.now.toISOString(),
+      });
+  };
   for (const row of plan.rows) {
     const result = results.get(row);
     if (result) {
       if (result.link) links.push(result.link);
       outcomes.push(result.outcome);
     } else if (row.kind === "linked") links.push(row.after);
+    if (row.kind === "linked") record(row.spool, row.tdfp.filamentId, "linked");
+    else if (row.kind === "add" && result?.link) record(row.spool, row.filamentId, "added");
   }
-  return { links, outcomes, calls };
+  return { links, filaments: [...filaments.values()], outcomes, calls };
 }

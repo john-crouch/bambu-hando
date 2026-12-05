@@ -283,8 +283,10 @@ describe("importing", () => {
     expect(spoolease.spools).toHaveLength(1);
     expect(tdfp.spools[0]?.external_id).toBe("spoolease:1");
     const file = join(configDir(process.platform, home, {}), "3dfp-links.json");
-    const links = JSON.parse(await readFile(file, "utf-8")).books[0].links;
-    expect(links.map((l: { tdfp: string }) => l.tdfp)).toEqual(["linked1", "izDGMo7fU"]);
+    const book = JSON.parse(await readFile(file, "utf-8")).books[0];
+    expect(book.links.map((l: { tdfp: string }) => l.tdfp)).toEqual(["linked1", "izDGMo7fU"]);
+    expect(book.links[1].fingerprint).toMatchObject({ slicerFilament: "Pf06dde9" });
+    expect(book.filaments).toMatchObject([{ code: "Pf06dde9", how: "imported" }]);
 
     const [finished] = d.of("app/runFinished");
     expect(finished?.summary).toMatchObject({ ok: true });

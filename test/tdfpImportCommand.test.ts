@@ -127,8 +127,24 @@ describe("bambu-hando 3dfp import", () => {
     expect(spoolease.customFilaments).toContain("Pf06dde9");
     expect(spoolease.spools).toHaveLength(1);
     expect(tdfp.spools[0]?.external_id).toBe("spoolease:1");
-    expect(JSON.parse(await readFile(linkFile(), "utf-8")).books[0].links).toMatchObject([
-      { spoolease: "1", tdfp: "izDGMo7fU", agreed: null, tag: null },
+    const book = JSON.parse(await readFile(linkFile(), "utf-8")).books[0];
+    expect(book.links).toMatchObject([
+      {
+        spoolease: "1",
+        tdfp: "izDGMo7fU",
+        agreed: null,
+        tag: null,
+        fingerprint: {
+          slicerFilament: "Pf06dde9",
+          addedTime: null,
+          filamentId: 10512,
+          spooleaseGrams: null,
+          tdfpGrams: 740,
+        },
+      },
+    ]);
+    expect(book.filaments).toMatchObject([
+      { code: "Pf06dde9", filamentId: 10512, how: "imported" },
     ]);
 
     const again = await run("import", "izDGMo7fU", "--printer-preset", X1C_04, "--yes");

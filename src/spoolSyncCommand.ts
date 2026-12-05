@@ -24,8 +24,9 @@ import {
   spooleaseConnectionFrom,
 } from "./spooleaseConfig.js";
 import { remainingGrams } from "./spoolInventory.js";
-import { linksPath, loadLinks, saveLinks } from "./spoolLinks.js";
+import { linksPath, loadBook, recordFilamentLinks, saveBook } from "./spoolLinks.js";
 import {
+  type AppliedSync,
   applySync,
   planSync,
   type SyncChoices,
@@ -299,12 +300,18 @@ async function run(argv: string[], io: SyncIo): Promise<number> {
   await checkKey(spoolease);
   const seSpools = await spoolease.listSpools();
   const listed = await mySpools(api.client, { account: api.account, refresh: values.refresh });
-  const { links, warning, linkedElsewhere } = await loadLinks(
+  const { book, warning, linkedElsewhere } = await loadBook(
     linksPath(),
     api.account,
     connection.host,
   );
   if (warning) io.stderr(`${warning}\n`);
+  // The links as applied, and each filament they show a CSV code is, kept beside the ones the book has.
+  const saveApplied = (applied: AppliedSync) =>
+    saveBook(linksPath(), api.account, connection.host, {
+      links: applied.links,
+      filaments: recordFilamentLinks(book.filaments, applied.filaments),
+    });
 
   const catalog = FilamentCatalog.open();
   let plan: SyncPlan;
@@ -312,7 +319,7 @@ async function run(argv: string[], io: SyncIo): Promise<number> {
     plan = planSync({
       spoolease: seSpools,
       tdfp: listed.spools,
-      links,
+      links: book.links,
       choices,
       filamentsFor: (spool) =>
         catalog.search({ words: `${spool.brand} ${spool.material}` }, CATALOG_LOOKUP),
@@ -335,15 +342,7 @@ async function run(argv: string[], io: SyncIo): Promise<number> {
 
   if (plan.changes === 0) {
     if (!values["dry-run"])
-      reportSetAside(
-        await saveLinks(
-          linksPath(),
-          api.account,
-          connection.host,
-          (await applySync(plan, api.client)).links,
-        ),
-        io,
-      );
+      reportSetAside(await saveApplied(await applySync(plan, api.client)), io);
     io.stdout("Nothing to change.\n");
     return 0;
   }
@@ -381,7 +380,7 @@ async function run(argv: string[], io: SyncIo): Promise<number> {
             : "";
     failures.push(labelled("Failed", `${what}: ${outcome.error}`));
   });
-  reportSetAside(await saveLinks(linksPath(), api.account, connection.host, applied.links), io);
+  reportSetAside(await saveApplied(applied), io);
   if (applied.outcomes.some((outcome) => outcome.ok || outcome.created)) await forgetSpools();
 
   const calls = applied.calls;

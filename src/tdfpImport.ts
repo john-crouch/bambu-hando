@@ -14,7 +14,13 @@ import type { FilamentProfile } from "./models.js";
 import { layered, type PresetSettings, settingsFromRecord } from "./presetSettings.js";
 import { derivedFilamentId } from "./sources.js";
 import { SpoolEaseClient, type SpoolEaseConnection, type SpoolRecord } from "./spoolease.js";
-import { externalIdFor, externalIdIsOurs, NO_FINGERPRINT, type SpoolLink } from "./spoolLinks.js";
+import {
+  externalIdFor,
+  externalIdIsOurs,
+  type FilamentLink,
+  recordFilamentLinks,
+  type SpoolLink,
+} from "./spoolLinks.js";
 import { runSync, type SyncEvent, type SyncOutcome } from "./sync.js";
 
 /** spool_properties keys that aren't calibration: what every spool has. */
@@ -194,6 +200,8 @@ export interface AppliedImport {
   outcomes: ImportOutcome[];
   /** New links to add to the link book. */
   links: SpoolLink[];
+  /** The 3DFP filament each imported custom filament (CSV code) is, one per code. */
+  filaments: FilamentLink[];
   sync: SyncOutcome;
   /** 3DFP calls applying it took (the external_id updates). */
   calls: number;
@@ -261,8 +269,24 @@ export async function applyImport(
     agreed: null,
     tag: null,
     linkedAt: deps.now.toISOString(),
-    fingerprint: { ...NO_FINGERPRINT },
+    // SpoolEase's added_time isn't read back and it hasn't weighed the spool: the next sync fills them in.
+    fingerprint: {
+      slicerFilament: outcome.item.profile.filamentId,
+      addedTime: null,
+      filamentId: outcome.item.spool.filamentId,
+      spooleaseGrams: null,
+      tdfpGrams: outcome.item.spool.remainingGrams,
+    },
   }));
+  const filaments = recordFilamentLinks(
+    [],
+    made.map((outcome) => ({
+      code: outcome.item.profile.filamentId,
+      filamentId: outcome.item.spool.filamentId,
+      how: "imported",
+      at: deps.now.toISOString(),
+    })),
+  );
 
   // An ID another app keeps is never written over; one that wasn't read (an older cached list) is left to the sync.
   const writable = made.filter((outcome) => {
@@ -297,5 +321,5 @@ export async function applyImport(
         outcome.warning = `its SpoolEase ID wasn't written to 3DFP: ${errorMessage(err)}`;
     }
   }
-  return { outcomes, links, sync, calls };
+  return { outcomes, links, filaments, sync, calls };
 }

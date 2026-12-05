@@ -379,6 +379,14 @@ describe("applyImport", () => {
       ["izDGMo7fU", "1", null],
       ["TWIN", "2", null],
     ]);
+    // SpoolEase hasn't weighed them, and its added_time isn't read back: the next sync fills both.
+    const imported = {
+      slicerFilament: "Pf06dde9",
+      addedTime: null,
+      filamentId: 10512,
+      spooleaseGrams: null,
+      tdfpGrams: 740,
+    };
     expect(result.links).toEqual([
       {
         spoolease: "1",
@@ -386,7 +394,7 @@ describe("applyImport", () => {
         agreed: null,
         tag: null,
         linkedAt: NOW.toISOString(),
-        fingerprint: NO_FINGERPRINT,
+        fingerprint: imported,
       },
       {
         spoolease: "2",
@@ -394,8 +402,12 @@ describe("applyImport", () => {
         agreed: null,
         tag: null,
         linkedAt: NOW.toISOString(),
-        fingerprint: NO_FINGERPRINT,
+        fingerprint: imported,
       },
+    ]);
+    // One custom filament for both spools: one filament link.
+    expect(result.filaments).toEqual([
+      { code: "Pf06dde9", filamentId: 10512, how: "imported", at: NOW.toISOString() },
     ]);
     // Both IDs in one bulk update.
     expect(tdfp.requests.filter((r) => r.method === "PATCH").map((r) => r.body)).toEqual([
@@ -441,6 +453,7 @@ describe("applyImport", () => {
       error: expect.stringMatching(/no spool ID/),
     });
     expect(result.links).toEqual([]);
+    expect(result.filaments).toEqual([]);
     expect(tdfp.requests.filter((r) => r.method === "PATCH")).toEqual([]);
   });
 
@@ -458,6 +471,7 @@ describe("applyImport", () => {
     expect(tdfp.requests).toHaveLength(before);
     expect(result.outcomes).toMatchObject([{ code: "izDGMo7fU", spoolId: null, error: null }]);
     expect(result.links).toEqual([]);
+    expect(result.filaments).toEqual([]);
   });
 
   it("adds no spool when the CSV row couldn't be written, since spools need it", async () => {
@@ -472,5 +486,6 @@ describe("applyImport", () => {
     expect(se.spools).toHaveLength(0);
     expect(result.outcomes[0]?.error).toMatch(/custom filament/i);
     expect(result.links).toEqual([]);
+    expect(result.filaments).toEqual([]);
   });
 });

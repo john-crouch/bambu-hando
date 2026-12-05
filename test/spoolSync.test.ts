@@ -14,7 +14,12 @@ import {
   type TdfpSpool,
 } from "../src/filamentProfiles.js";
 import type { SpoolRecord } from "../src/spoolease.js";
-import { NO_FINGERPRINT, type SpoolLink } from "../src/spoolLinks.js";
+import {
+  type FilamentLink,
+  NO_FINGERPRINT,
+  type SpoolFingerprint,
+  type SpoolLink,
+} from "../src/spoolLinks.js";
 import {
   addCandidates,
   applySync,
@@ -100,6 +105,24 @@ const link = (overrides: Partial<SpoolLink> = {}): SpoolLink => ({
   tag: "04A1B2C3D4E5F6",
   linkedAt: "2026-11-01T10:00:00.000Z",
   fingerprint: NO_FINGERPRINT,
+  ...overrides,
+});
+
+/** The fingerprint sePool and tdSpool leave once their weights agree at 564 g. */
+const print = (overrides: Partial<SpoolFingerprint> = {}): SpoolFingerprint => ({
+  slicerFilament: "P4840583",
+  addedTime: null,
+  filamentId: 101,
+  spooleaseGrams: 564,
+  tdfpGrams: 564,
+  ...overrides,
+});
+
+const filamentLink = (overrides: Partial<FilamentLink> = {}): FilamentLink => ({
+  code: "P4840583",
+  filamentId: 101,
+  how: "linked",
+  at: NOW.toISOString(),
   ...overrides,
 });
 
@@ -256,7 +279,7 @@ describe("planSync", () => {
           agreed: { spoolease: 564, tdfp: 564 },
           tag: "04A1B2C3D4E5F6",
           linkedAt: NOW.toISOString(),
-          fingerprint: NO_FINGERPRINT,
+          fingerprint: print(),
         },
         weight: { kind: "push", grams: 564 },
         patch: { remainingGrams: 564, bambuTagId: "04A1B2C3D4E5F6" },
@@ -500,6 +523,97 @@ describe("planSync", () => {
     });
   });
 
+  describe("fingerprints", () => {
+    it("fills a version 1 link's fingerprint from what both sides show", () => {
+      const result = plan({
+        spoolease: [sePool({ currentWeight: 789, addedTime: 1_731_600_000 })],
+        links: [link()],
+        tdfp: [tdSpool({ remainingGrams: 600 })],
+      });
+      expect(result.rows[0]).toMatchObject({
+        how: "kept",
+        patch: null,
+        after: {
+          fingerprint: print({ addedTime: 1_731_600_000, spooleaseGrams: 600, tdfpGrams: 600 }),
+        },
+      });
+      expect(result).toMatchObject({ calls: 0, changes: 0 });
+    });
+
+    it("refreshes a kept link's fingerprint each sync", () => {
+      const before = link({ fingerprint: print({ spooleaseGrams: 700, tdfpGrams: 700 }) });
+      const result = plan({
+        spoolease: [sePool({ currentWeight: 789 })],
+        links: [before],
+        tdfp: [tdSpool({ remainingGrams: 600 })],
+      });
+      expect(result.rows[0]).toMatchObject({
+        before,
+        after: { fingerprint: print({ spooleaseGrams: 600, tdfpGrams: 600 }) },
+      });
+    });
+
+    it("records the grams 3DFP keeps when it isn't sent SpoolEase's", () => {
+      const result = plan({
+        spoolease: [sePool({ currentWeight: 789 })],
+        links: [link()],
+        tdfp: [tdSpool({ remainingGrams: 500 })],
+      });
+      expect(result.rows[0]).toMatchObject({
+        weight: { kind: "weigh" },
+        after: { fingerprint: print({ spooleaseGrams: 600, tdfpGrams: 500 }) },
+      });
+    });
+
+    it("leaves SpoolEase's grams unknown for a spool it hasn't weighed", () => {
+      const result = plan({ spoolease: [sePool({ currentWeight: null })] });
+      expect(result.rows[0]).toMatchObject({
+        weight: { kind: "unweighed" },
+        after: { fingerprint: print({ spooleaseGrams: null, tdfpGrams: 1000 }) },
+      });
+    });
+
+    it("leaves an empty CSV code unknown", () => {
+      const result = plan({ spoolease: [sePool({ slicerFilament: "" })] });
+      expect(result.rows[0]).toMatchObject({
+        after: { fingerprint: print({ slicerFilament: null }) },
+      });
+    });
+
+    it("fingerprints recorded and chosen links too", () => {
+      const result = plan({
+        spoolease: [sePool(), sePool({ id: "2", colorName: "Wine Red", slicerFilament: "P2" })],
+        tdfp: [
+          tdSpool({ externalId: "spoolease:1" }),
+          tdSpool({ shortCode: "DEF456", filamentId: 202, color: "Black" }),
+        ],
+        choices: { link: new Map([["2", "DEF456"]]) },
+      });
+      expect(result.rows).toMatchObject([
+        { how: "recorded", after: { fingerprint: print() } },
+        {
+          how: "chosen",
+          after: { fingerprint: print({ slicerFilament: "P2", filamentId: 202 }) },
+        },
+      ]);
+    });
+
+    it("decides the same rows whatever the links' fingerprints hold", () => {
+      const input = {
+        spoolease: [sePool(), sePool({ id: "2", colorName: "Black" })],
+        tdfp: [tdSpool(), tdSpool({ shortCode: "DEF456", color: "Black" })],
+      };
+      const bare = plan({ ...input, links: [link()] });
+      const printed = plan({
+        ...input,
+        links: [link({ fingerprint: print({ slicerFilament: "OTHER", filamentId: 999 }) })],
+      });
+      const decisions = (rows: SyncRow[]) =>
+        rows.map((row) => (row.kind === "linked" ? { ...row, before: null, after: null } : row));
+      expect(decisions(printed.rows)).toEqual(decisions(bare.rows));
+    });
+  });
+
   describe("choices", () => {
     it("links the pair given, whatever the names say", () => {
       const result = plan({
@@ -649,9 +763,10 @@ describe("applySync", () => {
         agreed: { spoolease: 564, tdfp: 564 },
         tag: "04A1B2C3D4E5F6",
         linkedAt: NOW.toISOString(),
-        fingerprint: NO_FINGERPRINT,
+        fingerprint: print(),
       },
     ]);
+    expect(result.filaments).toEqual([filamentLink()]);
     expect(server.spools[0]).toMatchObject({
       remaining_grams: 564,
       bambu_tag_id: "04A1B2C3D4E5F6",
@@ -689,9 +804,10 @@ describe("applySync", () => {
         agreed: { spoolease: 564, tdfp: 564 },
         tag: "04A1B2C3D4E5F6",
         linkedAt: NOW.toISOString(),
-        fingerprint: NO_FINGERPRINT,
+        fingerprint: print(),
       },
     ]);
+    expect(result.filaments).toEqual([filamentLink({ how: "added" })]);
   });
 
   it("keeps a new link without the unsent changes when its update fails, and goes on", async () => {
@@ -731,7 +847,8 @@ describe("applySync", () => {
         agreed: null,
         tag: null,
         linkedAt: NOW.toISOString(),
-        fingerprint: NO_FINGERPRINT,
+        // 3DFP still shows its own weight.
+        fingerprint: print({ tdfpGrams: 1000 }),
       },
       {
         spoolease: "2",
@@ -739,9 +856,11 @@ describe("applySync", () => {
         agreed: { spoolease: 564, tdfp: 564 },
         tag: null,
         linkedAt: NOW.toISOString(),
-        fingerprint: NO_FINGERPRINT,
+        fingerprint: print(),
       },
     ]);
+    // The pairs stand, so both record their filament: one code, one filament.
+    expect(result.filaments).toEqual([filamentLink()]);
   });
 
   it("keeps a new link, without its changes, when 3DFP no longer has the spool", async () => {
@@ -762,7 +881,7 @@ describe("applySync", () => {
         agreed: null,
         tag: null,
         linkedAt: NOW.toISOString(),
-        fingerprint: NO_FINGERPRINT,
+        fingerprint: print({ tdfpGrams: 1000 }),
       },
     ]);
   });
@@ -908,6 +1027,49 @@ describe("applySync", () => {
     });
     const result = await applySync(plan, client);
     expect(server.requests).toHaveLength(0);
-    expect(result.links).toEqual([link()]);
+    expect(result.links).toEqual([
+      link({ fingerprint: print({ spooleaseGrams: 600, tdfpGrams: 600 }) }),
+    ]);
+    expect(result.filaments).toEqual([filamentLink()]);
+  });
+
+  it("records no filament link for a spool without a CSV code, nor for a failed add", async () => {
+    server.spools = [];
+    server.replies["POST /api/v1/my/spools"] = {
+      status: 500,
+      body: { error: { code: "internal", message: "An unexpected error occurred" } },
+    };
+    const plan = planSync({
+      spoolease: [
+        sePool({ slicerFilament: "" }),
+        sePool({ id: "2", colorName: "Black", slicerFilament: "P2" }),
+      ],
+      tdfp: [tdSpool()],
+      links: [],
+      now: NOW,
+      filamentsFor: (spool) =>
+        spool.colorName === "Black" ? [filament({ id: 102, color: "Black", rgb: null })] : [],
+    });
+    expect(kinds(plan.rows)).toEqual(["linked", "add"]);
+    const result = await applySync(plan, client);
+    expect(result.filaments).toEqual([]);
+  });
+
+  it("rebuilds the filament links from the spool links it keeps", async () => {
+    const plan = planSync({
+      spoolease: [sePool({ currentWeight: 789 }), sePool({ id: "2", slicerFilament: "P2" })],
+      tdfp: [
+        tdSpool({ remainingGrams: 600 }),
+        tdSpool({ shortCode: "DEF456", filamentId: 202, remainingGrams: 564 }),
+      ],
+      links: [link(), link({ spoolease: "2", tdfp: "DEF456", tag: null })],
+      now: NOW,
+      filamentsFor: () => [],
+    });
+    const result = await applySync(plan, client);
+    expect(result.filaments).toEqual([
+      filamentLink(),
+      filamentLink({ code: "P2", filamentId: 202 }),
+    ]);
   });
 });
