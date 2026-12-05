@@ -134,7 +134,7 @@ export function externalIdIsOurs(externalId: string | null): boolean {
   return !externalId || externalId.startsWith(EXTERNAL_ID_PREFIX);
 }
 
-/** The file's version; a file of a newer version is set aside rather than read and saved without what it added. */
+/** The file's version; a newer version's file is refused (NewerLinkBookError), never read or saved without what it added. */
 const VERSION = 2;
 
 /** The link file was written by a newer bambu-hando: read as empty it would plan without its links. A setup error. */

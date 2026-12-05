@@ -25,6 +25,12 @@ export class SyncLockedError extends Error {
   }
 }
 
+/**
+ * Runs in this process taking or holding the lock. A lock naming this process while no other run here takes or holds
+ * it is a leftover (a release that failed, or a dead run's pid reused): it's taken over like a dead holder's.
+ */
+let inProcess = 0;
+
 /** Taking over a dead holder's lock races only with another run doing the same; a few tries settle it. */
 const ATTEMPTS = 3;
 
@@ -115,8 +121,10 @@ async function acquire(path: string): Promise<void> {
       const seen = await readText(path);
       if (seen === null) continue;
       const holder = holderOf(seen);
-      if (holder !== null && isAlive(holder)) throw new SyncLockedError(holder, path);
-      // The holder is gone (or the file names none): take it over, then clear what that run left.
+      const leftover = holder === process.pid && inProcess === 1;
+      if (holder !== null && !leftover && isAlive(holder)) throw new SyncLockedError(holder, path);
+      // The holder is gone, the lock is this process's leftover, or it names none: take it over, then clear what
+      // dead runs left.
       if (await takeOver(path, seen)) await sweep(path);
     }
     throw new SyncLockedError(null, path);
@@ -143,10 +151,16 @@ export async function withSyncLock<T>(
   run: () => Promise<T>,
   path: string = syncLockPath(),
 ): Promise<T> {
-  await acquire(path);
+  // Counted before the first await, so a run starting beside this one here sees it.
+  inProcess += 1;
   try {
-    return await run();
+    await acquire(path);
+    try {
+      return await run();
+    } finally {
+      await release(path);
+    }
   } finally {
-    await release(path);
+    inProcess -= 1;
   }
 }

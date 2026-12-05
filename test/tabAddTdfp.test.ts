@@ -345,8 +345,8 @@ describe("importing", () => {
     await d.settle();
     await d.key(key("space"), key("right")).settle();
     await mkdir(dirname(syncLockPath()), { recursive: true });
-    // This process is alive, so its pid holds the lock.
-    await writeFile(syncLockPath(), `${process.pid}\n`, "utf-8");
+    // The parent process is alive: it stands for another run holding the lock.
+    await writeFile(syncLockPath(), `${process.ppid}\n`, "utf-8");
     await d.key(key("a")).settle();
     expect(d.model.tdfp.run).toMatchObject({
       state: "failed",
@@ -356,7 +356,7 @@ describe("importing", () => {
     expect(finished?.summary).toMatchObject({ ok: false, exitCode: 2 });
     expect(spoolease.spools).toHaveLength(0);
     await expect(readdir(baseFilamentDir(home))).rejects.toThrow();
-    expect(await readFile(syncLockPath(), "utf-8")).toBe(`${process.pid}\n`);
+    expect(await readFile(syncLockPath(), "utf-8")).toBe(`${process.ppid}\n`);
   });
 
   it("a releases the lock once the import is done", async () => {

@@ -159,7 +159,7 @@ describe("bambu-hando 3dfp import", () => {
   it("refuses with exit 2 while a sync holds the lock, and releases its own when done", async () => {
     const lock = join(configDir(process.platform, home, {}), "3dfp-sync.lock");
     await mkdir(dirname(lock), { recursive: true });
-    await writeFile(lock, `${process.pid}\n`, "utf-8");
+    await writeFile(lock, `${process.ppid}\n`, "utf-8");
     const refused = await run("import", "izDGMo7fU", "--printer-preset", X1C_04, "--yes");
     expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 2, stdout: "" });
     expect(refused.stderr).toMatch(

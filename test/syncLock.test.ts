@@ -82,7 +82,7 @@ describe("withSyncLock", () => {
     }
   });
 
-  it("lets exactly one of two runs racing for a dead holder's lock in, never both", async () => {
+  it("never lets two runs racing for a dead holder's lock in at once", async () => {
     await mkdir(dir, { recursive: true });
     const dead = deadPid();
     for (let round = 0; round < 40; round += 1) {
@@ -97,10 +97,11 @@ describe("withSyncLock", () => {
         return "ran";
       };
       const results = await Promise.allSettled([withSyncLock(run, path), withSyncLock(run, path)]);
+      // Never both inside; the second may also go after the first released it.
       expect(most).toBe(1);
-      expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
-      const refused = results.find((r) => r.status === "rejected");
-      expect(refused?.status === "rejected" && refused.reason).toBeInstanceOf(SyncLockedError);
+      expect(results.some((r) => r.status === "fulfilled")).toBe(true);
+      for (const result of results)
+        if (result.status === "rejected") expect(result.reason).toBeInstanceOf(SyncLockedError);
       await expect(readFile(path, "utf-8")).rejects.toThrow(/ENOENT/);
     }
     // No aside or temporary file is left behind.
@@ -137,8 +138,40 @@ describe("withSyncLock", () => {
           throw new Error("the run's own");
         }, path),
       ).rejects.toThrow("the run's own");
+      await chmod(dir, 0o700);
+      // The lock it couldn't remove names this process, which holds nothing now: the next run here goes ahead.
+      expect(await readFile(path, "utf-8")).toBe(`${process.pid}\n`);
+      expect(await withSyncLock(async () => "next", path)).toBe("next");
+      await expect(readFile(path, "utf-8")).rejects.toThrow(/ENOENT/);
     } finally {
       await chmod(dir, 0o700);
+    }
+  });
+
+  it("takes over a lock naming this process when this process holds none (its pid reused)", async () => {
+    await mkdir(dir, { recursive: true });
+    await writeFile(path, `${process.pid}\n`, "utf-8");
+    expect(await withSyncLock(async () => readFile(path, "utf-8"), path)).toBe(`${process.pid}\n`);
+    await expect(readFile(path, "utf-8")).rejects.toThrow(/ENOENT/);
+  });
+
+  it("never lets two runs in at once when the lock left names this process", async () => {
+    await mkdir(dir, { recursive: true });
+    for (let round = 0; round < 40; round += 1) {
+      await writeFile(path, `${process.pid}\n`, "utf-8");
+      let inside = 0;
+      let most = 0;
+      const run = async () => {
+        inside += 1;
+        most = Math.max(most, inside);
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        inside -= 1;
+      };
+      const results = await Promise.allSettled([withSyncLock(run, path), withSyncLock(run, path)]);
+      expect(most).toBeLessThanOrEqual(1);
+      for (const result of results)
+        if (result.status === "rejected") expect(result.reason).toBeInstanceOf(SyncLockedError);
+      await rm(path, { force: true });
     }
   });
 
