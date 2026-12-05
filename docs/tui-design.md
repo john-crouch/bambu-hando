@@ -137,6 +137,21 @@ The sync check as pages (Presets · Custom filaments · Spools), each with a cou
 what's wrong and how to fix it. `f` gives filament IDs to presets without one (review, then `a`). `r`
 checks again.
 
+**Create spool from this preset.** A BambuStudio preset isn't a spool you own, so nothing makes one on its own.
+"BambuStudio presets without a spool" (a note) lists presets SpoolEase has a custom filament row for but no
+spool uses, one item per filament ID with its printers; presets SpoolEase has no row for stay in "BambuStudio
+presets SpoolEase doesn't know" only, so no preset is listed twice. `enter` on an item of the first (`s` on one
+of the second, where `enter` still finds the filament in Add; the palette too) sends Add `preset:<file>`: Add
+reads the preset back into its profile (`presetProfile.ts`: name without " @<printer>", filament ID, vendor,
+material, color, nozzle range, density, diameter, print settings; no spool weights) and opens Weights on it
+alone, as a lane of its own: Review and Run take only the preset, and Find's ticks, weight choices and other
+edits stay for the next run. `esc` back to Find drops the lane. The run is the normal `runSync`, without
+overwrite, so the preset files stay as they are; it writes the custom filament row (its range the kept
+preset's) and one spool, and presets for any other printer in Settings. A preset Add can't use says why on
+Find: no filament ID, material or range, a comma in its name, or a file outside `filament/base/`, where a run
+would write a second preset of the same name. With "Create spools" off, Review shows the custom filament alone
+and says so.
+
 ### Settings
 Pages: BambuStudio (preset folder, printers, overwrite) · SpoolEase (host, port, key, HTTPS, skip, create
 spools, `t` tests the connection) · Labels (printer, size, fields) · Import (file or URL, diameter).
