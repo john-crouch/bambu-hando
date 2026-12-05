@@ -77,7 +77,10 @@ describe("fixPresetIds", () => {
       ["Empty @X1.json", [""]],
     ] as const) {
       const path = await preset(file, id);
-      const [result] = await fixPresetIds([{ path, name: "Rock", printer: "X1", id: "P1234567" }], NOW);
+      const [result] = await fixPresetIds(
+        [{ path, name: "Rock", printer: "X1", id: "P1234567" }],
+        NOW,
+      );
       expect(result).toMatchObject({ ok: true, detail: "" });
       expect(JSON.parse(await readFile(path, "utf-8")).filament_id).toBe("P1234567");
     }

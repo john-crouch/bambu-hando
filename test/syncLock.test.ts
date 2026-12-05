@@ -86,7 +86,9 @@ describe("withSyncLock", () => {
     await mkdir(dir, { recursive: true });
     for (const empty of ["", "\n"]) {
       await writeFile(path, empty, "utf-8");
-      expect(await withSyncLock(async () => readFile(path, "utf-8"), path)).toBe(`${process.pid}\n`);
+      expect(await withSyncLock(async () => readFile(path, "utf-8"), path)).toBe(
+        `${process.pid}\n`,
+      );
       await expect(readFile(path, "utf-8")).rejects.toThrow(/ENOENT/);
     }
   });

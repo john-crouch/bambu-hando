@@ -138,7 +138,9 @@ describe("a filesystem without hard links", () => {
     vi.mocked(open).mockImplementationOnce(async (target, flags, mode) => {
       const file = await real.open(target, flags, mode);
       file.writeFile = async () => {
-        throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+        throw Object.assign(new Error("ENOSPC: no space left on device, write"), {
+          code: "ENOSPC",
+        });
       };
       return file;
     });
