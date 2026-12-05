@@ -14,7 +14,7 @@ usage() {
   cat <<EOF
 Usage: $(basename "$0") [build] [options]
        $(basename "$0") latest-tag [--remote URL]
-       $(basename "$0") package --package-dir DIR --tag TAG [--out DIR]
+       $(basename "$0") package --package-dir DIR --tag TAG [--spoolease-resources DIR] [--out DIR]
        $(basename "$0") apt-stage --deb FILE
 
 build (default): fetch the newest *-SpoolEase.N release tag, build it with the
@@ -73,6 +73,7 @@ MimeType=model/stl;model/3mf;application/vnd.ms-3mfdocument;application/prs.wave
 Categories=Graphics;3DGraphics;Engineering;
 Keywords=3D;Printing;Slicer;slice;3D;printer;convert;gcode;stl;obj;amf;SLA;SpoolEase
 StartupNotify=false
+StartupWMClass=BambuStudio
 EOF
 }
 
@@ -93,8 +94,9 @@ shlib_depends() {
 }
 
 # Packages a built tree (BuildLinux.sh's build/package) into a .deb; prints the .deb's path.
+# se_resources is src/spoolease/resources: CMake installs it into resources/, BuildLinuxImage.sh doesn't copy it.
 package_deb() {
-  local package_dir="$1" tag="$2" out="$3" version arch stage depends deb images
+  local package_dir="$1" tag="$2" out="$3" se_resources="${4:-}" version arch stage depends deb images
   [[ -x "$package_dir/bin/bambu-studio" ]] || die "no built bambu-studio in $package_dir/bin"
   version="$(deb_version "$tag")"
   arch="$(dpkg --print-architecture)"
@@ -105,6 +107,10 @@ package_deb() {
   mkdir -p "$stage${APP_DIR}" "$stage/usr/bin" "$stage/usr/share/applications" \
     "$stage/usr/share/icons/hicolor/scalable/apps" "$stage/usr/share/icons/hicolor/128x128/apps" "$stage/DEBIAN"
   cp -a "$package_dir/." "$stage${APP_DIR}/"
+  if [[ -n "$se_resources" ]]; then
+    [[ -d "$se_resources" ]] || die "no SpoolEase resources folder: $se_resources"
+    cp -a "$se_resources/." "$stage${APP_DIR}/resources/"
+  fi
   ln -s "${APP_DIR}/bambu-studio" "$stage/usr/bin/${PKG_NAME}"
   images="$package_dir/resources/images"
   [[ -f "$images/BambuStudio.svg" ]] &&
@@ -232,7 +238,7 @@ build() {
     bash src/BuildLinuxImage.sh
   )
 
-  deb="$(package_deb "$src/build/package" "$tag" "$out")"
+  deb="$(package_deb "$src/build/package" "$tag" "$out" "$src/src/spoolease/resources")"
   if [[ -n "$install" ]]; then
     staged="$(apt_stage "$deb")"
     log "Installing $deb (sudo apt)"
@@ -261,17 +267,18 @@ main() {
     latest_tag "$remote"
     ;;
   package)
-    local package_dir="" tag="" out="."
+    local package_dir="" tag="" out="." se_resources=""
     while (($#)); do
       case "$1" in
       --package-dir) package_dir="${2:?}"; shift 2 ;;
+      --spoolease-resources) se_resources="${2:?}"; shift 2 ;;
       --tag) tag="${2:?}"; shift 2 ;;
       --out) out="${2:?}"; shift 2 ;;
       *) die "unknown option: $1 (see --help)" ;;
       esac
     done
     [[ -n "$package_dir" && -n "$tag" ]] || die "package needs --package-dir and --tag"
-    package_deb "$package_dir" "$tag" "$out"
+    package_deb "$package_dir" "$tag" "$out" "$se_resources"
     ;;
   apt-stage)
     [[ "${1:-}" == "--deb" ]] || die "apt-stage needs --deb FILE"
