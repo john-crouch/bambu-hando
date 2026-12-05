@@ -2,7 +2,7 @@
 // ABOUTME: Covers the alternate screen, landing tab, tab cycling, help, the palette, quitting, exit codes, resizing and a 3DFP import.
 
 import { execFile } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,7 +12,9 @@ import { fileURLToPath } from "node:url";
 import xterm from "@xterm/headless";
 import { type IPty, spawn } from "node-pty";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { installBambuStudio } from "./bambuStudioSetup.js";
+import { SystemProfiles } from "../src/bambuProfiles.js";
+import { buildPreset, presetJson } from "../src/bambuStudio.js";
+import { bambuConfigDir, baseFilamentDir, installBambuStudio, X1C_04 } from "./bambuStudioSetup.js";
 import {
   serverFilament,
   serverSpool,
@@ -22,6 +24,7 @@ import {
 import { assertNoLoginKeyring } from "./keyringGuard.js";
 import { SOURCE_FIXTURE } from "./parity.js";
 import {
+  SPOOLS_CATALOG,
   type SpoolEaseServer,
   startSpoolEaseServer,
   TEST_SECURITY_KEY,
@@ -453,6 +456,62 @@ describe("full-screen TUI in a real terminal", { timeout: 30_000 }, () => {
     } finally {
       await tdfp.close();
     }
+  });
+
+  it("creates a spool from a preset no spool uses: Check, Weights, Review, Run", async () => {
+    // A preset made by Create filament, its custom filament row on the console, and no spool of it.
+    const system = await SystemProfiles.load(bambuConfigDir(home));
+    const template = system.template("PETG", X1C_04);
+    if (!template) throw new Error("no Generic PETG template");
+    const preset = buildPreset(
+      {
+        name: "Polymaker PETG Galaxy Teal",
+        brand: "Polymaker",
+        material: "PETG",
+        colorName: "Galaxy Teal",
+        colorRgba: "1ABC9CFF",
+        nozzleTempMin: 230,
+        nozzleTempMax: 250,
+        density: 1.27,
+        diameter: 1.75,
+        slicerFilamentCode: "PT000001",
+        filamentId: "PT000001",
+        labelWeight: 0,
+        coreWeight: 0,
+      },
+      X1C_04,
+      template,
+      system.version,
+    );
+    await mkdir(baseFilamentDir(home), { recursive: true });
+    const file = join(baseFilamentDir(home), `${String(preset.name)}.json`);
+    await writeFile(file, presetJson(preset));
+    const before = await readFile(file);
+    server.customFilaments = "PT000001,Polymaker PETG Galaxy Teal,230,250,PETG";
+    server.spoolsCatalog = SPOOLS_CATALOG;
+
+    const t = start(consoleFlags());
+    await t.waitFor("✓ SpoolEase 127.0.0.1");
+    // Check opens on the first section with something in it: this preset, without a spool.
+    await t.pressEach(TAB, TAB, TAB);
+    await t.waitForOnScreen("Presets without a spool");
+    await t.pressEach(ENTER);
+    await t.waitForOnScreen("enter create a spool");
+    await t.pressEach(ENTER);
+    // Polymaker has several empty spools in SpoolEase's catalog: Weights asks which.
+    await t.waitForOnScreen("A spool from a BambuStudio preset");
+    await t.waitForOnScreen("As listed in the BambuStudio preset");
+    await t.pressEach(ENTER);
+    await t.waitForOnScreen("a apply");
+    await t.pressEach("a");
+    await t.waitForScreen(() => server.spools.length === 1, "the new spool");
+    await t.waitForOnScreen("Find's ticks are kept");
+    await t.pressEach("q");
+
+    expect(await t.exited).toBe(0);
+    expect(server.spools[0]).toMatchObject({ slicer_filament: "PT000001" });
+    expect(await readFile(file)).toEqual(before);
+    expect(t.text).toContain("from the BambuStudio preset");
   });
 
   it("follows a resize: the frame refits the terminal", async () => {

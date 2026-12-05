@@ -172,14 +172,14 @@ export function checkSync({ presets, csv, spools }: CheckInput): CheckSection[] 
     {
       key: "presetsOnly",
       title: "BambuStudio presets SpoolEase doesn't know",
-      why: 'Fine for filaments you only use in BambuStudio; sync one to give its spools a preset in the AMS, or use "Create spool from this preset" in the TUI\'s Check tab to add its row and a spool.',
+      why: "Fine for filaments you only use in BambuStudio; sync one (or create a spool from it in the TUI) to give its spools a preset in the AMS.",
       problem: false,
       items: [...presetsOnly.values()].map(withId).sort(byName),
     },
     {
       key: "presetsNoSpool",
       title: "BambuStudio presets without a spool",
-      why: "SpoolEase knows these filaments but no spool uses them: fine for filaments you don't own. For one you do, \"Create spool from this preset\" in the TUI's Check tab adds its spool.",
+      why: 'SpoolEase knows these but no spool uses them: fine for filaments you don\'t own. For one you do, "Create spool from this preset" in the TUI adds it.',
       problem: false,
       items: [...presetsNoSpool.values()].map(withId).sort(byName),
     },
