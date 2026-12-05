@@ -998,7 +998,8 @@ function reviewKey(model: AddModel, key: KeyPress, ctx: Ctx): Result {
   if (typedLetter === "s" && runError(laneValues(model, ctx.values)))
     return [model, [toSettings(runErrorFocus(laneValues(model, ctx.values)))]];
   if (typedLetter === "r") return enterReview(model, ctx);
-  if (typedLetter === "e") return openPlanEdit(model, ctx);
+  // A preset's lane keeps every preset and writes none: e has nothing to open there (the hints leave it out).
+  if (typedLetter === "e" && !model.preset) return openPlanEdit(model, ctx);
   const moved = moveCursor(review.cursor, key, review.profiles.length, pageRows(ctx));
   if (moved !== null) return none({ ...model, review: { ...review, cursor: moved } });
   return none(model);

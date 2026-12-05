@@ -233,6 +233,13 @@ describe("a spool from a preset", () => {
     const keys = hints(d.model, d.context).map((x) => x.keys);
     expect(keys).not.toContain("e");
     expect(keys).toContain("a");
+    // Nor does e do anything there: no preset to open, nothing to say.
+    const before = d.model;
+    d.key(press("e"));
+    expect(d.model).toBe(before);
+    await d.settle();
+    expect(d.model.review.editing).toBeFalsy();
+    expect(d.model.notice).toBeFalsy();
   });
 
   it("leaves Find's preset edits for the same filament alone, and takes none of them", async () => {
