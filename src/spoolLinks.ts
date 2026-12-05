@@ -297,9 +297,11 @@ async function readBooks(path: string): Promise<StoredBook[] | null> {
   } catch {
     return null;
   }
-  if (typeof saved !== "object" || saved === null || !Array.isArray(saved.books)) return null;
+  if (typeof saved !== "object" || saved === null) return null;
+  // Before the shape: a newer version may have another one, and it's refused, never set aside as damaged.
   if (typeof saved.version === "number" && saved.version > VERSION)
     throw new NewerLinkBookError(path, saved.version);
+  if (!Array.isArray(saved.books)) return null;
   const books: StoredBook[] = [];
   for (const raw of saved.books) {
     const book = record(raw);
