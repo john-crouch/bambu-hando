@@ -10,6 +10,7 @@ import { SystemProfiles } from "../src/bambuProfiles.js";
 import { buildPreset, presetJson, presetPath } from "../src/bambuStudio.js";
 import type { FilamentProfile } from "../src/models.js";
 import { profileFromPreset, readPresetProfile } from "../src/presetProfile.js";
+import { readUserPresets } from "../src/syncCheck.js";
 import {
   bambuConfigDir,
   baseFilamentDir,
@@ -154,6 +155,19 @@ describe("readPresetProfile", () => {
       "Bambu Lab Z9 0.8 nozzle",
       X1C_04,
     ]);
+  });
+
+  it("reads a list-form filament ID as Check does, so both see the same filament", async () => {
+    const four = await written({ ...built(), filament_id: ["PA000001"] });
+    await written({ ...built(), name: `Acme PLA Matte Red @${X1C_06}`, filament_id: ["PA000001"] });
+    const { presets } = await readUserPresets("default");
+    expect(presets.map((p) => [p.printer, p.filamentId])).toEqual([
+      [X1C_04, "PA000001"],
+      [X1C_06, "PA000001"],
+    ]);
+    const read = await readPresetProfile(four, "default");
+    expect(read.profile.filamentId).toBe("PA000001");
+    expect(read.printers).toEqual([X1C_04, X1C_06]);
   });
 
   it("refuses a preset outside filament/base/: a run would write a second one of its name", async () => {
