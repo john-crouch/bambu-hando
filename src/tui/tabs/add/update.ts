@@ -53,6 +53,7 @@ import {
   type FindFrame,
   findRows,
   importModel,
+  laneEdits,
   laneValues,
   PAGE_ORDER,
   type PageId,
@@ -928,7 +929,7 @@ function enterReview(base: AddModel, ctx: Ctx): Result {
         basis: planBasis(laneValues(model, ctx.values)),
       },
     },
-    [planCmd(seq, profiles, laneValues(model, ctx.values), model.planEdits)],
+    [planCmd(seq, profiles, laneValues(model, ctx.values), laneEdits(model))],
   ];
 }
 
@@ -997,7 +998,8 @@ function reviewKey(model: AddModel, key: KeyPress, ctx: Ctx): Result {
   if (typedLetter === "s" && runError(laneValues(model, ctx.values)))
     return [model, [toSettings(runErrorFocus(laneValues(model, ctx.values)))]];
   if (typedLetter === "r") return enterReview(model, ctx);
-  if (typedLetter === "e") return openPlanEdit(model, ctx);
+  // A preset's lane keeps every preset and writes none: e has nothing to open there (the hints leave it out).
+  if (typedLetter === "e" && !model.preset) return openPlanEdit(model, ctx);
   const moved = moveCursor(review.cursor, key, review.profiles.length, pageRows(ctx));
   if (moved !== null) return none({ ...model, review: { ...review, cursor: moved } });
   return none(model);
@@ -1101,7 +1103,7 @@ function apply(model: AddModel, ctx: Ctx): Result {
       runCmd(
         review.profiles,
         laneValues(model, ctx.values),
-        model.planEdits,
+        laneEdits(model),
         // A preset's printers are its own, not Settings' choice for the next run.
         model.preset === null,
       ),
@@ -1141,13 +1143,8 @@ function runDone(model: AddModel, results: Parameters<typeof runOutcome>[0], ctx
   if (run?.state !== "running") return none(model);
   const outcome = runOutcome(results, run.sourceLabel);
   // The run is done with the selection, the weights and the edits: the next one starts fresh. A preset's run
-  // took none of Find's, so only its own edits go.
+  // took none of Find's (and has no edits of its own), so they all stay.
   const lane = model.preset?.profile;
-  const without = <V>(map: ReadonlyMap<string, V>) => {
-    const kept = new Map(map);
-    if (lane) kept.delete(lane.filamentId);
-    return kept;
-  };
   return [
     {
       ...model,
@@ -1156,8 +1153,8 @@ function runDone(model: AddModel, results: Parameters<typeof runOutcome>[0], ctx
       preset: null,
       weights: emptyWeights(),
       weightChoices: lane ? model.weightChoices : new Map(),
-      planEdits: lane ? without(model.planEdits) : new Map(),
-      planChanges: lane ? without(model.planChanges) : new Map(),
+      planEdits: lane ? model.planEdits : new Map(),
+      planChanges: lane ? model.planChanges : new Map(),
       // A new seq, so a plan read or preset build still in flight doesn't land on the cleared review.
       review: emptyReview(model.review.seq + 1),
       peek: emptyPeek(),

@@ -12,19 +12,20 @@ import type { FilamentProfile } from "./models.js";
 import { bambuConfigDir } from "./paths.js";
 import { nozzleRange, type Preset } from "./presetEdit.js";
 import { checkedSettings, type PresetSettings } from "./presetSettings.js";
-import { readUserPresets, splitPresetName } from "./syncCheck.js";
+import { presetIdentity, presetText, readUserPresets } from "./syncCheck.js";
 
 /** A preset's value: its first entry when it's a list (per extruder variant), else itself; "" when absent. */
-function first(value: unknown): string {
-  const entry = Array.isArray(value) ? value[0] : value;
-  return typeof entry === "string" || typeof entry === "number" ? String(entry).trim() : "";
-}
+const first = presetText;
 
 function number(value: unknown): number | undefined {
   const text = first(value);
   const n = Number(text);
   return text !== "" && Number.isFinite(n) ? n : undefined;
 }
+
+/** C0 and C1 control characters and bidi overrides: none belongs in a filament's name. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point.
+const UNSAFE_NAME = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/;
 
 /** Whether a name starts with a word, ignoring case: "Acme PLA Red" starts with "acme". */
 function startsWithWord(name: string, word: string): boolean {
@@ -72,14 +73,14 @@ function settingsOf(preset: Preset): PresetSettings {
 export function profileFromPreset(preset: Preset, path: string): FilamentProfile {
   if (typeof preset.inherits === "string" && preset.inherits)
     throw new Error(`it inherits ${preset.inherits}, so its filament ID is the system preset's`);
-  const fileName = basename(path).replace(/\.json$/i, "");
-  const { name } = splitPresetName(first(preset.name) || fileName);
-  // Seen in real presets made outside BambuStudio's Create filament: the string "null" as the ID.
-  const filamentId = first(preset.filament_id) === "null" ? "" : first(preset.filament_id);
+  const { name, filamentId } = presetIdentity(preset, basename(path).replace(/\.json$/i, ""));
   if (!filamentId) throw new Error("it has no filament ID: give it one first (f)");
   // SpoolEase splits each custom filament row on every comma (view_model.rs).
   if (name.includes(","))
     throw new Error("its name has a comma, which SpoolEase's list can't hold");
+  // The name goes into that list and onto screens as it is: a line break would start a row of its own.
+  if (UNSAFE_NAME.test(name))
+    throw new Error("its name has a control character, which SpoolEase's list can't hold");
   const material = first(preset.filament_type);
   if (!material) throw new Error("it has no material (filament_type)");
   const range = nozzleRange(preset);
@@ -131,7 +132,7 @@ export async function readPresetProfile(
   } catch (err) {
     throw new Error(`${fileName} can't make a spool: ${errorMessage(err)}`);
   }
-  const { printer } = splitPresetName(first((preset as Preset).name) || fileName);
+  const { printer } = presetIdentity(preset as Preset, fileName);
   if (!printer || presetPath(profile, presetFolder, printer) !== path)
     throw new Error(
       `${fileName} isn't in ${presetFolder}/filament/base/ under its own name, where a run keeps it: a run would write a second preset of the same name`,

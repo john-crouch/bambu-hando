@@ -1,6 +1,8 @@
 // ABOUTME: The shell's background data: one loader per resource (console, presets, catalog, check) and the helpers around them.
 // ABOUTME: Loaders are injectable so tests use stand-in servers; null from a loader means the resource is idle (not set up).
 
+import { SystemProfiles } from "../../bambuProfiles.js";
+import { bambuConfigDir } from "../../paths.js";
 import type { SpoolEaseConnection } from "../../spoolease.js";
 import { SpoolEaseClient } from "../../spoolease.js";
 import { loadSpoolmanDb } from "../../spoolmanDb.js";
@@ -46,7 +48,17 @@ export const DEFAULT_LOADERS: Loaders = {
   check(values) {
     const target = connectionOf(values);
     if (!target) return null;
-    return (async () => readCheck(await checkedClient(target), values.presetFolder.trim()))();
+    return (async () => {
+      const [check, knownPrinters] = await Promise.all([
+        checkedClient(target).then((client) => readCheck(client, values.presetFolder.trim())),
+        // Best effort: without the bundle, Check offers a preset's spool from any base/ file.
+        SystemProfiles.load(bambuConfigDir()).then(
+          (system) => system.printers(),
+          () => undefined,
+        ),
+      ]);
+      return knownPrinters ? { ...check, knownPrinters } : check;
+    })();
   },
 };
 

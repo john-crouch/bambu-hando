@@ -233,6 +233,31 @@ describe("a spool from a preset", () => {
     const keys = hints(d.model, d.context).map((x) => x.keys);
     expect(keys).not.toContain("e");
     expect(keys).toContain("a");
+    // Nor does e do anything there: no preset to open, nothing to say.
+    const before = d.model;
+    d.key(press("e"));
+    expect(d.model).toEqual(before);
+    await d.settle();
+    expect(d.model.review.editing).toBeFalsy();
+    expect(d.model.review.error).toBeFalsy();
+    expect(d.model.notice).toBeFalsy();
+  });
+
+  it("leaves Find's preset edits for the same filament alone, and takes none of them", async () => {
+    const path = await presetFile();
+    const d = start();
+    const edits = new Map([["filament_notes", { every: "tuned in Find's review" }]]);
+    d.msg({ type: "add/planEdits", filamentId: "PT000001", edits });
+    d.msg(link(path));
+    await d.settle();
+    d.key(press("home"), press("enter"));
+    await d.settle();
+    expect(d.model.page).toBe("review");
+    d.key(press("a"));
+    await d.settle();
+    expect(d.model.run?.state).toBe("done");
+    expect(server.spools).toHaveLength(1);
+    expect(d.model.planEdits.get("PT000001")).toEqual(edits);
   });
 
   it("keeps the preset with overwrite on in Settings: the run never replaces it", async () => {
@@ -267,6 +292,34 @@ describe("a spool from a preset", () => {
     expect(await readdir(baseFilamentDir(home))).toEqual([basename(path)]);
     // The printers a run remembers are Settings' choice for the next one, not the preset's.
     expect((await loadTuiSettings()).printers).toEqual([]);
+  });
+
+  it("runs for the printer BambuStudio knows when a sibling names one it doesn't, and creates the spool", async () => {
+    const path = await presetFile();
+    const h2d = join(
+      baseFilamentDir(home),
+      "Polymaker PETG Galaxy Teal @Bambu Lab H2D 0.4 nozzle.json",
+    );
+    const sibling = JSON.parse(await readFile(path, "utf-8"));
+    await writeFile(
+      h2d,
+      presetJson({ ...sibling, name: "Polymaker PETG Galaxy Teal @Bambu Lab H2D 0.4 nozzle" }),
+    );
+    const before = await readFile(h2d);
+    const d = start();
+    d.msg(link(path));
+    await d.settle();
+    expect(d.model.preset?.printers).toEqual([X1C_04]);
+    d.key(press("home"), press("enter"));
+    await d.settle();
+    d.key(press("a"));
+    await d.settle();
+    expect(d.model.run?.state).toBe("done");
+    expect(server.spools).toHaveLength(1);
+    expect(await readFile(h2d)).toEqual(before);
+    expect((await readdir(baseFilamentDir(home))).sort()).toEqual(
+      [basename(h2d), basename(path)].sort(),
+    );
   });
 
   it.each([

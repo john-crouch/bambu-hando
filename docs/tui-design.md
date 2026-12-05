@@ -154,10 +154,14 @@ no host or key) the action goes back to Find saying so; with "Create spools" off
 filament alone and says so.
 
 The action isn't offered on a preset Add would refuse: one whose files are all outside `filament/base/` (a run
-would write a second preset of the same name there) or whose name has a comma (SpoolEase's list splits rows on
-every comma). Presets that inherit a system preset aren't listed by the check at all (they share its filament
-ID). Add still refuses, saying why on Find, a preset without a filament ID, material or nozzle range, or one
-that inherits a system preset.
+would write a second preset of the same name there), one whose `filament/base/` files are all for printers the
+installed BambuStudio doesn't list (the run would stop on them before the spool), or one whose name has a comma
+(SpoolEase's list splits rows on every comma); the item says which, under the list. Of a filament's
+`filament/base/` files, the action takes one for a printer BambuStudio lists (any, when its bundle can't be
+read), and the lane leaves the others' unknown printers out. Presets that inherit a system preset aren't listed by the check at all (they share its filament
+ID). Add still refuses, saying why on Find, a preset without a filament ID, material or nozzle range, one
+that inherits a system preset, or one whose name has a control character (it goes into SpoolEase's list as it
+is).
 
 ### Settings
 Pages: BambuStudio (preset folder, printers, overwrite) · SpoolEase (host, port, key, HTTPS, skip, create

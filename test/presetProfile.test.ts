@@ -10,6 +10,7 @@ import { SystemProfiles } from "../src/bambuProfiles.js";
 import { buildPreset, presetJson, presetPath } from "../src/bambuStudio.js";
 import type { FilamentProfile } from "../src/models.js";
 import { profileFromPreset, readPresetProfile } from "../src/presetProfile.js";
+import { readUserPresets } from "../src/syncCheck.js";
 import {
   bambuConfigDir,
   baseFilamentDir,
@@ -121,6 +122,16 @@ describe("profileFromPreset", () => {
     expect(without("filament_type")).toThrow(/no material/);
     expect(without("nozzle_temperature_range_low")).toThrow(/no nozzle temperature range/);
     expect(without("name", `Silk, Gold @${X1C_04}`)).toThrow(/comma/);
+    // The name goes into SpoolEase's list as it is: a line break would start a row of its own.
+    for (const name of [
+      "Acme\nPLA",
+      "Acme\rPLA",
+      "Acme\u0000PLA",
+      "Acme\u001b[2JPLA",
+      "Acme\u0085PLA",
+      "Acme\u202ePLA",
+    ])
+      expect(without("name", `${name} @${X1C_04}`)).toThrow(/control character/);
     expect(without("inherits", "Generic PLA @BBL X1C")).toThrow(/inherits/);
   });
 });
@@ -154,6 +165,19 @@ describe("readPresetProfile", () => {
       "Bambu Lab Z9 0.8 nozzle",
       X1C_04,
     ]);
+  });
+
+  it("reads a list-form filament ID as Check does, so both see the same filament", async () => {
+    const four = await written({ ...built(), filament_id: ["PA000001"] });
+    await written({ ...built(), name: `Acme PLA Matte Red @${X1C_06}`, filament_id: ["PA000001"] });
+    const { presets } = await readUserPresets("default");
+    expect(presets.map((p) => [p.printer, p.filamentId])).toEqual([
+      [X1C_04, "PA000001"],
+      [X1C_06, "PA000001"],
+    ]);
+    const read = await readPresetProfile(four, "default");
+    expect(read.profile.filamentId).toBe("PA000001");
+    expect(read.printers).toEqual([X1C_04, X1C_06]);
   });
 
   it("refuses a preset outside filament/base/: a run would write a second one of its name", async () => {

@@ -46,6 +46,28 @@ export function splitPresetName(name: string): { name: string; printer: string }
   return at < 0 ? { name, printer: "" } : { name: name.slice(0, at), printer: name.slice(at + 2) };
 }
 
+/** A preset's value: its first entry when it's a list (per extruder variant), else itself; "" when absent. */
+export function presetText(value: unknown): string {
+  const entry = Array.isArray(value) ? value[0] : value;
+  return typeof entry === "string" || typeof entry === "number" ? String(entry).trim() : "";
+}
+
+/**
+ * A preset's name without " @<printer>" (else its file name's), its printer and its filament ID, read one way
+ * for the check and for a spool made from the preset, so both see the same filament.
+ */
+export function presetIdentity(
+  preset: Record<string, unknown>,
+  fileName: string,
+): { name: string; printer: string; filamentId: string } {
+  // Seen in real presets made outside BambuStudio's Create filament: the string "null" as the ID.
+  const id = presetText(preset.filament_id);
+  return {
+    ...splitPresetName(presetText(preset.name) || fileName),
+    filamentId: id === "null" ? "" : id,
+  };
+}
+
 /**
  * The presets of a preset folder that don't inherit a system preset, from filament/ and filament/base/.
  * Presets inheriting one (BambuStudio's "save as" copies) share its filament ID and are skipped;
@@ -72,16 +94,7 @@ export async function readUserPresets(
         inherited += 1;
         continue;
       }
-      // Seen in real presets made outside BambuStudio's Create filament: the string "null" as the ID.
-      const id =
-        typeof preset.filament_id === "string" && preset.filament_id !== "null"
-          ? preset.filament_id
-          : "";
-      const name =
-        typeof preset.name === "string" && preset.name
-          ? preset.name
-          : file.slice(0, -".json".length);
-      presets.push({ ...splitPresetName(name), filamentId: id, path });
+      presets.push({ ...presetIdentity(preset, file.slice(0, -".json".length)), path });
     }
   }
   return { presets, warnings, inherited };

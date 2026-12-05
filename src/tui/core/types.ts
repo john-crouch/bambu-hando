@@ -37,6 +37,8 @@ export interface CheckData {
   sections: CheckSection[];
   warnings: string[];
   presets: UserPreset[];
+  /** The printers the installed BambuStudio lists; absent when its bundle couldn't be read. */
+  knownPrinters?: string[];
 }
 
 export interface Resources {

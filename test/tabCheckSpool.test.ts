@@ -232,6 +232,37 @@ describe("presets the lane would refuse", () => {
     ]);
   });
 
+  it("take the action from a base/ file whose printer the installed BambuStudio lists", () => {
+    const X1C = "Bambu Lab X1 Carbon 0.4 nozzle";
+    const H2D = "Bambu Lab H2D 0.4 nozzle";
+    const file = (printer: string): UserPreset => ({
+      name: "Acme PLA Blue",
+      filamentId: "PA000002",
+      printer,
+      path: `/u/filament/base/Acme PLA Blue @${printer}.json`,
+    });
+    const viewOf = (presets: UserPreset[], knownPrinters?: string[]) => {
+      const value = { ...data(presets), ...(knownPrinters ? { knownPrinters } : {}) };
+      const section = value.sections.find((s) => s.key === "presetsNoSpool");
+      return itemViews(section!, value)[0];
+    };
+    // H2D's file sorts first; BambuStudio here doesn't know H2D, so the run would stop on it.
+    expect(viewOf([file(H2D), file(X1C)], [X1C])).toMatchObject({
+      preset: `/u/filament/base/Acme PLA Blue @${X1C}.json`,
+      target: { kind: "preset", path: `/u/filament/base/Acme PLA Blue @${X1C}.json` },
+    });
+    const unknown = viewOf([file(H2D)], [X1C]);
+    expect(unknown?.preset).toBeUndefined();
+    expect(unknown?.target).toBeNull();
+    expect(unknown?.note).toBe(
+      "No spool from this preset: the installed BambuStudio doesn't list its printers",
+    );
+    // Without the bundle's list, any base/ file will do: Add says why if the run can't.
+    expect(viewOf([file(H2D), file(X1C)])?.preset).toBe(
+      `/u/filament/base/Acme PLA Blue @${H2D}.json`,
+    );
+  });
+
   it("take the action from a file of the group that's in filament/base/", () => {
     const presets: UserPreset[] = [
       {
