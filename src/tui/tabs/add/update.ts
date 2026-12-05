@@ -1306,7 +1306,8 @@ export function hints(model: AddModel, ctx: Ctx): Hint[] {
       const fix = runError(laneValues(model, ctx.values));
       return [
         h("↑↓", "move"),
-        h("e", "edit its preset", true),
+        // A preset's lane keeps every preset and writes none: there's nothing for e to edit before the run.
+        ...(model.preset ? [] : [h("e", "edit its preset", true)]),
         ...(fix
           ? [h("s", "fix in Settings", true)]
           : nothingToApply(model, ctx)

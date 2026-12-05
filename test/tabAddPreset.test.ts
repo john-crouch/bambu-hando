@@ -14,7 +14,7 @@ import type { Ctx } from "../src/tui/core/types.js";
 import type { FormValues } from "../src/tui/core/values.js";
 import { type AddModel, init, ticked } from "../src/tui/tabs/add/model.js";
 import { presetPlanText } from "../src/tui/tabs/add/plan.js";
-import { currentWeightItems, pageBar, update } from "../src/tui/tabs/add/update.js";
+import { currentWeightItems, hints, pageBar, update } from "../src/tui/tabs/add/update.js";
 import { statusSegments } from "../src/tui/tabs/add/View.js";
 import { loadTuiSettings } from "../src/tuiSettings.js";
 import {
@@ -220,6 +220,19 @@ describe("a spool from a preset", () => {
     expect(d.model.page).toBe("find");
     expect(d.model.preset).toBeNull();
     expect(d.model.notice).toMatch(/Couldn't read BambuStudio preset .*gone\.json/);
+  });
+
+  it("offers no preset editing on Review: the run keeps every preset, so there's none it writes", async () => {
+    const path = await presetFile();
+    const d = start();
+    d.msg(link(path));
+    await d.settle();
+    d.key(press("home"), press("enter"));
+    await d.settle();
+    expect(d.model.page).toBe("review");
+    const keys = hints(d.model, d.context).map((x) => x.keys);
+    expect(keys).not.toContain("e");
+    expect(keys).toContain("a");
   });
 
   it("keeps the preset with overwrite on in Settings: the run never replaces it", async () => {
