@@ -260,7 +260,9 @@ function itemView(
       const printers = shortPrinters(group.map((p) => p.printer));
       const files = group.length;
       // The file Add can make a spool from: one where a run keeps it (filament/base/), with a name SpoolEase's
-      // comma-split list can hold. Add refuses the others, so the action isn't offered on them.
+      // comma-split list can hold. Add refuses the others, so the action isn't offered on them. A heuristic: Add
+      // checks the exact path a run keeps (the preset's own name as the file name, under base/), so a base/ file
+      // whose JSON name differs from its file name is still offered here and then refused on Find, saying why.
       const comma = first.name.includes(",");
       const lanePath = comma
         ? undefined
