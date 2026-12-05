@@ -27,6 +27,10 @@ The four wrong results of the probe become right, and remembered answers start t
 - Filament links decide adds before names (A6); the variant guard (B5); brand aliases (B6).
 - Fingerprint checks: silent updates for merges and fitting corrections, else a question (C5, C7, B7).
 - The split answers for uneven counts (B3, B4) and the duplicate answer (B8).
+- Filament links that disagree with what a linked pair now shows: Phase 1 keeps the first link per code, so the
+  planner flags the disagreement (C5) and its answer replaces or keeps the link.
+- The TUI import re-checks its reviewed spools under the lock before applying: a sync run between review and
+  apply may have linked one.
 - New row kinds for the questions, each with its answers; `SyncChoices` grows to carry them.
 - `spoolSyncCommand.ts`: flags for the answers (`--distinct <id>=<code>`, `--local <id>`,
   `--same <id>=<filament>`, `--duplicate <id>=<id|code>`, `--used-up <id>`, `--restore <id>`,
