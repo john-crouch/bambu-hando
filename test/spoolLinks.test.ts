@@ -1,9 +1,9 @@
 // ABOUTME: Tests for the local file linking SpoolEase spools to 3DFilamentProfiles spools.
 // ABOUTME: One book of links per 3DFP account and SpoolEase console; others in the file are kept untouched.
 
-import { chmod, copyFile, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { beforeEach, describe, expect, it } from "vitest";
 
@@ -12,6 +12,7 @@ import {
   type LinkBook,
   loadBook,
   loadLinks,
+  NewerLinkBookError,
   NO_FINGERPRINT,
   recordFilamentLinks,
   type SpoolLink,
@@ -337,10 +338,66 @@ describe("link book version 2", () => {
     });
   });
 
-  it("treats a book from a newer bambu-hando as unreadable, so saving sets it aside", async () => {
-    await writeFile(path, JSON.stringify({ version: 3, books: [] }), "utf-8");
-    expect((await loadBook(path, "acct1", "console-a")).warning).toMatch(/can't be read/);
-    expect(await saveBook(path, "acct1", "console-a", fullBook())).toMatch(/\.damaged-/);
+  it("refuses a file from a newer bambu-hando, reading and writing nothing", async () => {
+    const newer = JSON.stringify({ version: 3, books: [] });
+    await writeFile(path, newer, "utf-8");
+    await expect(loadBook(path, "acct1", "console-a")).rejects.toThrow(NewerLinkBookError);
+    await expect(loadBook(path, "acct1", "console-a")).rejects.toThrow(
+      /^the spool link file .*3dfp-links\.json was made by a newer bambu-hando \(version 3\): update bambu-hando to use it$/,
+    );
+    await expect(saveBook(path, "acct1", "console-a", fullBook())).rejects.toThrow(
+      NewerLinkBookError,
+    );
+    await expect(saveLinks(path, "acct1", "console-a", [])).rejects.toThrow(NewerLinkBookError);
+    expect(await readFile(path, "utf-8")).toBe(newer);
+    expect(await readdir(dirname(path))).toEqual(["3dfp-links.json"]);
+  });
+
+  it("reads the first of two books for one account and console, and saving leaves one", async () => {
+    const book = (links: SpoolLink[]) => ({ account: "acct1", console: "console-a", links });
+    const elsewhere = { account: "acct1", console: "console-b", links: [link({ tdfp: "BBB" })] };
+    await writeFile(
+      path,
+      JSON.stringify({
+        version: 2,
+        books: [book([link()]), elsewhere, book([link({ spoolease: "2" })])],
+      }),
+      "utf-8",
+    );
+    expect((await loadBook(path, "acct1", "console-a")).book.links).toEqual([link()]);
+    await saveLinks(path, "acct1", "console-a", [link({ spoolease: "3" })]);
+    expect((await loadBook(path, "acct1", "console-a")).book.links).toEqual([
+      link({ spoolease: "3" }),
+    ]);
+    const saved = JSON.parse(await readFile(path, "utf-8")).books;
+    expect(saved.map((b: { console: string }) => b.console)).toEqual(["console-b", "console-a"]);
+  });
+
+  it("keeps a part given as undefined", async () => {
+    await saveBook(path, "acct1", "console-a", fullBook());
+    await saveBook(path, "acct1", "console-a", { links: undefined, filaments: [] });
+    expect((await loadBook(path, "acct1", "console-a")).book).toEqual({
+      ...fullBook(),
+      filaments: [],
+    });
+  });
+
+  it("drops a filament link to no filament, and reads a fingerprint's as unknown", async () => {
+    const book = {
+      account: "acct1",
+      console: "console-a",
+      links: [link({ fingerprint: { ...NO_FINGERPRINT, filamentId: 0 } })],
+      filaments: [
+        filamentLink({ filamentId: 0 }),
+        filamentLink({ code: "P2", filamentId: -4 }),
+        filamentLink({ code: "P3", filamentId: 1.5 }),
+        filamentLink({ code: "P4" }),
+      ],
+    };
+    await writeFile(path, JSON.stringify({ version: 2, books: [book] }), "utf-8");
+    const loaded = (await loadBook(path, "acct1", "console-a")).book;
+    expect(loaded.links).toEqual([link()]);
+    expect(loaded.filaments).toEqual([filamentLink({ code: "P4" })]);
   });
 });
 
@@ -378,5 +435,11 @@ describe("recordFilamentLinks", () => {
 
   it("skips an empty code", () => {
     expect(recordFilamentLinks([], [filamentLink({ code: "" })])).toEqual([]);
+  });
+
+  it("skips a link to no filament, so a later real one isn't shut out", () => {
+    expect(
+      recordFilamentLinks([], [filamentLink({ filamentId: 0 }), filamentLink({ filamentId: 101 })]),
+    ).toEqual([filamentLink({ filamentId: 101 })]);
   });
 });

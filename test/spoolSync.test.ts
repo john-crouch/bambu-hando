@@ -1055,6 +1055,21 @@ describe("applySync", () => {
     expect(result.filaments).toEqual([]);
   });
 
+  it("records no filament for a 3DFP spool whose filament_id is missing (read as 0)", async () => {
+    const plan = planSync({
+      spoolease: [sePool({ currentWeight: 789 })],
+      tdfp: [tdSpool({ remainingGrams: 600, filamentId: 0 })],
+      links: [link()],
+      now: NOW,
+      filamentsFor: () => [],
+    });
+    const result = await applySync(plan, client);
+    expect(result.links).toEqual([
+      link({ fingerprint: print({ filamentId: null, spooleaseGrams: 600, tdfpGrams: 600 }) }),
+    ]);
+    expect(result.filaments).toEqual([]);
+  });
+
   it("rebuilds the filament links from the spool links it keeps", async () => {
     const plan = planSync({
       spoolease: [sePool({ currentWeight: 789 }), sePool({ id: "2", slicerFilament: "P2" })],

@@ -419,6 +419,20 @@ describe("applyImport", () => {
     expect(result.calls).toBe(1);
   });
 
+  it("records no filament for a spool whose filament_id is missing (read as 0)", async () => {
+    const first = tdfp.spools[0];
+    if (first) first.filament_id = 0;
+    const plan = await prepared(["izDGMo7fU"]);
+    const result = await applyImport(plan, {
+      sync: { presetFolder: "default", printers: [X1C_04], dryRun: false },
+      connection,
+      tdfp: api,
+      now: NOW,
+    });
+    expect(result.links).toMatchObject([{ tdfp: "izDGMo7fU", fingerprint: { filamentId: null } }]);
+    expect(result.filaments).toEqual([]);
+  });
+
   it("links without writing over an external ID another app keeps", async () => {
     const first = tdfp.spools[0];
     if (first) first.external_id = "other-app:7";

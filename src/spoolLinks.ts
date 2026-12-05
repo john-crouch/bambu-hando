@@ -103,6 +103,11 @@ export function emptyBook(): LinkBook {
   return { links: [], filaments: [], brandAliases: [], answers: [], locations: [] };
 }
 
+/** A 3DFP catalog filament id, or null for none: the API's list reads a missing filament_id as 0. */
+export function knownFilament(id: unknown): number | null {
+  return typeof id === "number" && Number.isInteger(id) && id > 0 ? id : null;
+}
+
 /** Adds the filament links recorded for codes the book doesn't know yet; a code keeps the link it was first given. */
 export function recordFilamentLinks(
   existing: FilamentLink[],
@@ -110,7 +115,7 @@ export function recordFilamentLinks(
 ): FilamentLink[] {
   const known = new Set(existing.map((link) => link.code));
   const added = recorded.filter((link) => {
-    if (!link.code || known.has(link.code)) return false;
+    if (!link.code || knownFilament(link.filamentId) === null || known.has(link.code)) return false;
     known.add(link.code);
     return true;
   });
@@ -131,6 +136,15 @@ export function externalIdIsOurs(externalId: string | null): boolean {
 
 /** The file's version; a file of a newer version is set aside rather than read and saved without what it added. */
 const VERSION = 2;
+
+/** The link file was written by a newer bambu-hando: read as empty it would plan without its links. A setup error. */
+export class NewerLinkBookError extends Error {
+  constructor(path: string, version: number) {
+    super(
+      `the spool link file ${tildePath(path)} was made by a newer bambu-hando (version ${version}): update bambu-hando to use it`,
+    );
+  }
+}
 
 interface StoredBook extends LinkBook {
   /** accountId of the 3DFP key. */
@@ -159,7 +173,7 @@ function parseFingerprint(raw: unknown): SpoolFingerprint {
   return {
     slicerFilament: isText(print.slicerFilament) ? print.slicerFilament : null,
     addedTime: grams(print.addedTime),
-    filamentId: grams(print.filamentId),
+    filamentId: knownFilament(print.filamentId),
     spooleaseGrams: grams(print.spooleaseGrams),
     tdfpGrams: grams(print.tdfpGrams),
   };
@@ -188,14 +202,14 @@ function parseFilamentLink(raw: unknown): FilamentLink | null {
   if (
     !link ||
     !isText(link.code) ||
-    !isGrams(link.filamentId) ||
+    knownFilament(link.filamentId) === null ||
     typeof link.how !== "string" ||
     !FILAMENT_LINK_HOWS.includes(link.how)
   )
     return null;
   return {
     code: link.code,
-    filamentId: link.filamentId,
+    filamentId: link.filamentId as number,
     how: link.how as FilamentLinkHow,
     at: typeof link.at === "string" ? link.at : "",
   };
@@ -263,7 +277,13 @@ function parseBook(book: Record<string, unknown>): StoredBook {
   };
 }
 
-/** The file's books: none when there's no file; null when it can't be opened or parsed, or is from a newer version. */
+const sameBook = (book: StoredBook, account: string, console: string): boolean =>
+  book.account === account && book.console === console;
+
+/**
+ * The file's books, the first of several for one account and console (saving leaves one): none when there's no
+ * file; null when it can't be opened or parsed. Throws NewerLinkBookError for a newer version's file.
+ */
 async function readBooks(path: string): Promise<StoredBook[] | null> {
   let text: string;
   try {
@@ -271,18 +291,23 @@ async function readBooks(path: string): Promise<StoredBook[] | null> {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
   }
+  let saved: { version?: unknown; books?: unknown };
   try {
-    const saved = JSON.parse(text) as { version?: unknown; books?: unknown };
-    if (!Array.isArray(saved.books)) return null;
-    if (typeof saved.version === "number" && saved.version > VERSION) return null;
-    return saved.books
-      .map(record)
-      .filter((book): book is Record<string, unknown> => book !== null)
-      .filter((book) => typeof book.account === "string" && typeof book.console === "string")
-      .map(parseBook);
+    saved = JSON.parse(text);
   } catch {
     return null;
   }
+  if (typeof saved !== "object" || saved === null || !Array.isArray(saved.books)) return null;
+  if (typeof saved.version === "number" && saved.version > VERSION)
+    throw new NewerLinkBookError(path, saved.version);
+  const books: StoredBook[] = [];
+  for (const raw of saved.books) {
+    const book = record(raw);
+    if (!book || typeof book.account !== "string" || typeof book.console !== "string") continue;
+    if (books.some((kept) => sameBook(kept, String(book.account), String(book.console)))) continue;
+    books.push(parseBook(book));
+  }
+  return books;
 }
 
 export interface LoadedBook {
@@ -306,7 +331,7 @@ export async function loadBook(
       warning: `the spool link file ${tildePath(path)} can't be read: starting with no links; it will be set aside, not overwritten`,
       linkedElsewhere: new Set(),
     };
-  const found = books.find((book) => book.account === account && book.console === console);
+  const found = books.find((book) => sameBook(book, account, console));
   return {
     book: found
       ? {
@@ -346,7 +371,7 @@ export async function saveBook(
   path: string,
   account: string,
   console: string,
-  parts: Partial<LinkBook>,
+  parts: { [Part in keyof LinkBook]?: LinkBook[Part] | undefined },
 ): Promise<string | null> {
   const read = await readBooks(path);
   let setAside: string | null = null;
@@ -355,17 +380,17 @@ export async function saveBook(
     await rename(path, setAside);
   }
   const books = read ?? [];
-  const current = books.find((book) => book.account === account && book.console === console);
-  const others = books.filter((book) => book !== current);
-  const merged: LinkBook = { ...emptyBook(), ...current, ...parts };
+  const current = books.find((book) => sameBook(book, account, console));
+  const others = books.filter((book) => !sameBook(book, account, console));
+  // A part left out, or given as undefined, stays as the file has it.
   const saved: StoredBook = {
     account,
     console,
-    links: merged.links,
-    filaments: merged.filaments,
-    brandAliases: merged.brandAliases,
-    answers: merged.answers,
-    locations: merged.locations,
+    links: parts.links ?? current?.links ?? [],
+    filaments: parts.filaments ?? current?.filaments ?? [],
+    brandAliases: parts.brandAliases ?? current?.brandAliases ?? [],
+    answers: parts.answers ?? current?.answers ?? [],
+    locations: parts.locations ?? current?.locations ?? [],
   };
   await writeAtomic(
     path,

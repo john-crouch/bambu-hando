@@ -24,7 +24,13 @@ import {
   spooleaseConnectionFrom,
 } from "./spooleaseConfig.js";
 import { remainingGrams } from "./spoolInventory.js";
-import { linksPath, loadBook, recordFilamentLinks, saveBook } from "./spoolLinks.js";
+import {
+  linksPath,
+  loadBook,
+  NewerLinkBookError,
+  recordFilamentLinks,
+  saveBook,
+} from "./spoolLinks.js";
 import {
   type AppliedSync,
   applySync,
@@ -426,11 +432,13 @@ export async function spoolSyncCommand(argv: string[], io: SyncIo): Promise<numb
       return 2;
     }
     io.stderr(`bambu-hando: error: ${errorMessage(err)}\n`);
-    const keyOrQuota =
+    // Setup: a choice that doesn't fit, another run or a newer link file in the way, the 3DFP key or quota.
+    const setupError =
       err instanceof SyncPlanError ||
       err instanceof SyncLockedError ||
+      err instanceof NewerLinkBookError ||
       err instanceof QuotaError ||
       (err instanceof FilamentProfilesError && (err.status === 401 || err.status === 402));
-    return keyOrQuota ? 2 : 1;
+    return setupError ? 2 : 1;
   }
 }

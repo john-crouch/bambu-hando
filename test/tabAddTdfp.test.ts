@@ -192,6 +192,19 @@ describe("the 3DFP source", () => {
     expect(d.of("app/switchTab").at(-1)).toMatchObject({ tab: "settings", focus: "spoolease.key" });
   });
 
+  it("a link file from a newer bambu-hando fails the list, saying so, and is left as it is", async () => {
+    const newer = JSON.stringify({ version: 3, books: [] });
+    await mkdir(dirname(linksPath()), { recursive: true });
+    await writeFile(linksPath(), newer, "utf-8");
+    const d = openTdfp(driver(context()));
+    await d.settle();
+    expect(d.model.tdfp.list).toMatchObject({
+      state: "failed",
+      error: expect.stringMatching(/was made by a newer bambu-hando \(version 3\)/),
+    });
+    expect(await readFile(linksPath(), "utf-8")).toBe(newer);
+  });
+
   it("lists the spools not linked yet, once: opening it again reads nothing", async () => {
     await linkOne();
     const d = openTdfp(driver(context()));

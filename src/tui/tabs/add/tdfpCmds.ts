@@ -10,6 +10,7 @@ import { tildePath } from "../../../paths.js";
 import { type ProfilePlan, previewPlan } from "../../../planPreview.js";
 import { KeyringError } from "../../../secrets.js";
 import { SpoolEaseClient } from "../../../spoolease.js";
+import { NewerLinkBookError } from "../../../spoolLinks.js";
 import { KeyCheckError, SetupError, type SyncEvent } from "../../../sync.js";
 import { SyncLockedError, withSyncLock } from "../../../syncLock.js";
 import { applyImport, type ImportOutcome, type PreparedImport } from "../../../tdfpImport.js";
@@ -196,7 +197,7 @@ function outcomeOf(outcome: ImportOutcome): TdfpOutcome {
 
 /**
  * Setup problems ask for exit code 2, as the CLI's: no key, a refused key, no system profiles, the quota, another run
- * holding the sync lock.
+ * holding the sync lock, a link file from a newer bambu-hando.
  */
 function exitCodeOf(err: unknown): 1 | 2 {
   if (
@@ -205,7 +206,8 @@ function exitCodeOf(err: unknown): 1 | 2 {
     err instanceof KeyCheckError ||
     err instanceof SetupError ||
     err instanceof QuotaError ||
-    err instanceof SyncLockedError
+    err instanceof SyncLockedError ||
+    err instanceof NewerLinkBookError
   )
     return 2;
   return err instanceof FilamentProfilesError && (err.status === 401 || err.status === 402) ? 2 : 1;

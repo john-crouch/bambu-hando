@@ -262,6 +262,19 @@ describe("bambu-hando 3dfp sync", () => {
     });
   });
 
+  it("refuses with exit 2 a link file a newer bambu-hando wrote, planning and writing nothing", async () => {
+    await mkdir(dirname(linkFile()), { recursive: true });
+    const newer = JSON.stringify({ version: 3, books: [] });
+    await writeFile(linkFile(), newer, "utf-8");
+    const { code, stdout, stderr } = await sync("--yes");
+    expect({ code, stdout }).toEqual({ code: 2, stdout: "" });
+    expect(stderr).toBe(
+      "bambu-hando: error: the spool link file ~/.config/bambu-hando/3dfp-links.json was made by a newer bambu-hando (version 3): update bambu-hando to use it\n",
+    );
+    expect(writes()).toEqual([]);
+    expect(await readFile(linkFile(), "utf-8")).toBe(newer);
+  });
+
   it("refuses with exit 2 while another sync holds the lock, reading and writing nothing", async () => {
     const lock = join(configDir(process.platform, home, {}), "3dfp-sync.lock");
     await mkdir(dirname(lock), { recursive: true });

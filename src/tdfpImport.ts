@@ -18,6 +18,7 @@ import {
   externalIdFor,
   externalIdIsOurs,
   type FilamentLink,
+  knownFilament,
   recordFilamentLinks,
   type SpoolLink,
 } from "./spoolLinks.js";
@@ -273,7 +274,7 @@ export async function applyImport(
     fingerprint: {
       slicerFilament: outcome.item.profile.filamentId,
       addedTime: null,
-      filamentId: outcome.item.spool.filamentId,
+      filamentId: knownFilament(outcome.item.spool.filamentId),
       spooleaseGrams: null,
       tdfpGrams: outcome.item.spool.remainingGrams,
     },

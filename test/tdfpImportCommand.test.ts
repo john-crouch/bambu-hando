@@ -173,6 +173,21 @@ describe("bambu-hando 3dfp import", () => {
     await expect(readFile(lock, "utf-8")).rejects.toThrow(/ENOENT/);
   });
 
+  it("refuses with exit 2 a link file a newer bambu-hando wrote", async () => {
+    await mkdir(dirname(linkFile()), { recursive: true });
+    await writeFile(linkFile(), JSON.stringify({ version: 3, books: [] }), "utf-8");
+    const { code, stdout, stderr } = await run(
+      "import",
+      "izDGMo7fU",
+      "--printer-preset",
+      X1C_04,
+      "--yes",
+    );
+    expect({ code, stdout }).toEqual({ code: 2, stdout: "" });
+    expect(stderr).toMatch(/was made by a newer bambu-hando \(version 3\)/);
+    expect(spoolease.spools).toHaveLength(0);
+  });
+
   it("exits 0 for a code given twice, and 2 for an unknown printer", async () => {
     const twice = await run(
       "import",

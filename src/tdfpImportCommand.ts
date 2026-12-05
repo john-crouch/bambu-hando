@@ -21,6 +21,7 @@ import {
   SPOOLEASE_SETTINGS_HINT,
   spooleaseConnectionFrom,
 } from "./spooleaseConfig.js";
+import { NewerLinkBookError } from "./spoolLinks.js";
 import type { SyncIo } from "./spoolSyncCommand.js";
 import { KeyCheckError, SetupError } from "./sync.js";
 import { SyncLockedError, withSyncLock } from "./syncLock.js";
@@ -239,11 +240,13 @@ export async function tdfpImportCommand(argv: string[], io: SyncIo): Promise<num
       return 2;
     }
     io.stderr(`bambu-hando: error: ${errorMessage(err)}\n`);
-    const keyOrQuota =
+    // Setup: the quota, another run or a newer link file in the way, missing system profiles, the 3DFP key.
+    const setupError =
       err instanceof QuotaError ||
       err instanceof SyncLockedError ||
+      err instanceof NewerLinkBookError ||
       err instanceof SetupError ||
       (err instanceof FilamentProfilesError && (err.status === 401 || err.status === 402));
-    return keyOrQuota ? 2 : 1;
+    return setupError ? 2 : 1;
   }
 }

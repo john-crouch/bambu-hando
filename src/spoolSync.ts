@@ -19,6 +19,7 @@ import {
   externalIdFor,
   externalIdIsOurs,
   type FilamentLink,
+  knownFilament,
   type SpoolFingerprint,
   type SpoolLink,
 } from "./spoolLinks.js";
@@ -233,7 +234,7 @@ function fingerprintOf(
   return {
     slicerFilament: spool.slicerFilament || null,
     addedTime: spool.addedTime,
-    filamentId,
+    filamentId: knownFilament(filamentId),
     spooleaseGrams,
     tdfpGrams,
   };
@@ -603,7 +604,11 @@ export async function applySync(
   const filaments = new Map<string, FilamentLink>();
   // A pair stands even when its update failed; an add counts once 3DFP made the spool.
   const record = (spool: SpoolRecord, filamentId: number, how: FilamentLink["how"]) => {
-    if (spool.slicerFilament && !filaments.has(spool.slicerFilament))
+    if (
+      spool.slicerFilament &&
+      knownFilament(filamentId) !== null &&
+      !filaments.has(spool.slicerFilament)
+    )
       filaments.set(spool.slicerFilament, {
         code: spool.slicerFilament,
         filamentId,
