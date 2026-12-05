@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { connectFilamentProfiles } from "../src/filamentProfilesConnect.js";
 import { configDir } from "../src/paths.js";
-import { linksPath, saveLinks } from "../src/spoolLinks.js";
+import { linksPath, NO_FINGERPRINT, saveLinks } from "../src/spoolLinks.js";
 import { press } from "../src/tui/core/keys.js";
 import type { AppMsg, Ctx } from "../src/tui/core/types.js";
 import type { FormValues } from "../src/tui/core/values.js";
@@ -104,7 +104,14 @@ function openTdfp(d: Driver<AddModel>): Driver<AddModel> {
 async function linkOne(): Promise<void> {
   const api = await connectFilamentProfiles();
   await saveLinks(linksPath(), api.account, "127.0.0.1", [
-    { spoolease: "9", tdfp: "linked1", agreed: null, tag: null, linkedAt: "2026-11-01T00:00:00Z" },
+    {
+      spoolease: "9",
+      tdfp: "linked1",
+      agreed: null,
+      tag: null,
+      linkedAt: "2026-11-01T00:00:00Z",
+      fingerprint: NO_FINGERPRINT,
+    },
   ]);
 }
 

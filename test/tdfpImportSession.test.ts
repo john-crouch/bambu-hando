@@ -13,7 +13,7 @@ import type { FilamentProfilesConnection } from "../src/filamentProfilesConnect.
 import { connectFilamentProfiles } from "../src/filamentProfilesConnect.js";
 import { configDir } from "../src/paths.js";
 import type { SpoolEaseConnection, SpoolRecord } from "../src/spoolease.js";
-import { linksPath, saveLinks } from "../src/spoolLinks.js";
+import { linksPath, NO_FINGERPRINT, saveLinks } from "../src/spoolLinks.js";
 import { KeyCheckError } from "../src/sync.js";
 import type { AppliedImport } from "../src/tdfpImport.js";
 import {
@@ -83,7 +83,14 @@ describe("tdfpImportSession", () => {
       https: false,
     };
     await saveLinks(linksPath(), api.account, target.host, [
-      { spoolease: "9", tdfp: "linked1", agreed: null, tag: null, linkedAt: NOW.toISOString() },
+      {
+        spoolease: "9",
+        tdfp: "linked1",
+        agreed: null,
+        tag: null,
+        linkedAt: NOW.toISOString(),
+        fingerprint: NO_FINGERPRINT,
+      },
     ]);
   });
 
@@ -204,11 +211,25 @@ describe("tdfpImportSession", () => {
     // Another sync linked a spool after the basis was read.
     await saveLinks(linksPath(), api.account, target.host, [
       ...basis.links,
-      { spoolease: "10", tdfp: "other", agreed: null, tag: null, linkedAt: NOW.toISOString() },
+      {
+        spoolease: "10",
+        tdfp: "other",
+        agreed: null,
+        tag: null,
+        linkedAt: NOW.toISOString(),
+        fingerprint: NO_FINGERPRINT,
+      },
     ]);
     const applied = {
       links: [
-        { spoolease: "11", tdfp: "acme1", agreed: null, tag: null, linkedAt: NOW.toISOString() },
+        {
+          spoolease: "11",
+          tdfp: "acme1",
+          agreed: null,
+          tag: null,
+          linkedAt: NOW.toISOString(),
+          fingerprint: NO_FINGERPRINT,
+        },
       ],
       calls: 1,
     } as unknown as AppliedImport;

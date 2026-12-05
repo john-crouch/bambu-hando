@@ -14,7 +14,7 @@ import type { FilamentProfile } from "./models.js";
 import { layered, type PresetSettings, settingsFromRecord } from "./presetSettings.js";
 import { derivedFilamentId } from "./sources.js";
 import { SpoolEaseClient, type SpoolEaseConnection, type SpoolRecord } from "./spoolease.js";
-import { externalIdFor, externalIdIsOurs, type SpoolLink } from "./spoolLinks.js";
+import { externalIdFor, externalIdIsOurs, NO_FINGERPRINT, type SpoolLink } from "./spoolLinks.js";
 import { runSync, type SyncEvent, type SyncOutcome } from "./sync.js";
 
 /** spool_properties keys that aren't calibration: what every spool has. */
@@ -261,6 +261,7 @@ export async function applyImport(
     agreed: null,
     tag: null,
     linkedAt: deps.now.toISOString(),
+    fingerprint: { ...NO_FINGERPRINT },
   }));
 
   // An ID another app keeps is never written over; one that wasn't read (an older cached list) is left to the sync.

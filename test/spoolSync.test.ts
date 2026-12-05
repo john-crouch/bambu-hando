@@ -14,7 +14,7 @@ import {
   type TdfpSpool,
 } from "../src/filamentProfiles.js";
 import type { SpoolRecord } from "../src/spoolease.js";
-import type { SpoolLink } from "../src/spoolLinks.js";
+import { NO_FINGERPRINT, type SpoolLink } from "../src/spoolLinks.js";
 import {
   addCandidates,
   applySync,
@@ -99,6 +99,7 @@ const link = (overrides: Partial<SpoolLink> = {}): SpoolLink => ({
   agreed: { spoolease: 600, tdfp: 600 },
   tag: "04A1B2C3D4E5F6",
   linkedAt: "2026-11-01T10:00:00.000Z",
+  fingerprint: NO_FINGERPRINT,
   ...overrides,
 });
 
@@ -255,6 +256,7 @@ describe("planSync", () => {
           agreed: { spoolease: 564, tdfp: 564 },
           tag: "04A1B2C3D4E5F6",
           linkedAt: NOW.toISOString(),
+          fingerprint: NO_FINGERPRINT,
         },
         weight: { kind: "push", grams: 564 },
         patch: { remainingGrams: 564, bambuTagId: "04A1B2C3D4E5F6" },
@@ -647,6 +649,7 @@ describe("applySync", () => {
         agreed: { spoolease: 564, tdfp: 564 },
         tag: "04A1B2C3D4E5F6",
         linkedAt: NOW.toISOString(),
+        fingerprint: NO_FINGERPRINT,
       },
     ]);
     expect(server.spools[0]).toMatchObject({
@@ -686,6 +689,7 @@ describe("applySync", () => {
         agreed: { spoolease: 564, tdfp: 564 },
         tag: "04A1B2C3D4E5F6",
         linkedAt: NOW.toISOString(),
+        fingerprint: NO_FINGERPRINT,
       },
     ]);
   });
@@ -721,13 +725,21 @@ describe("applySync", () => {
       null,
     ]);
     expect(result.links).toEqual([
-      { spoolease: "1", tdfp: "ABC123", agreed: null, tag: null, linkedAt: NOW.toISOString() },
+      {
+        spoolease: "1",
+        tdfp: "ABC123",
+        agreed: null,
+        tag: null,
+        linkedAt: NOW.toISOString(),
+        fingerprint: NO_FINGERPRINT,
+      },
       {
         spoolease: "2",
         tdfp: "DEF456",
         agreed: { spoolease: 564, tdfp: 564 },
         tag: null,
         linkedAt: NOW.toISOString(),
+        fingerprint: NO_FINGERPRINT,
       },
     ]);
   });
@@ -744,7 +756,14 @@ describe("applySync", () => {
     const result = await applySync(plan, client);
     expect(result.outcomes[0]?.error).toBe("3DFilamentProfiles: Spool not found (not_found)");
     expect(result.links).toEqual([
-      { spoolease: "1", tdfp: "ABC123", agreed: null, tag: null, linkedAt: NOW.toISOString() },
+      {
+        spoolease: "1",
+        tdfp: "ABC123",
+        agreed: null,
+        tag: null,
+        linkedAt: NOW.toISOString(),
+        fingerprint: NO_FINGERPRINT,
+      },
     ]);
   });
 

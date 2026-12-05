@@ -15,7 +15,7 @@ import {
 } from "./filamentProfiles.js";
 import type { SpoolRecord } from "./spoolease.js";
 import { remainingGrams } from "./spoolInventory.js";
-import { externalIdFor, externalIdIsOurs, type SpoolLink } from "./spoolLinks.js";
+import { externalIdFor, externalIdIsOurs, NO_FINGERPRINT, type SpoolLink } from "./spoolLinks.js";
 
 /** Weights closer than this count as the same: scales and rounding wobble by a few grams. */
 export const WEIGHT_TOLERANCE_G = 5;
@@ -252,6 +252,7 @@ function linkedRow(
     agreed,
     tag,
     linkedAt: before?.linkedAt ?? now.toISOString(),
+    fingerprint: { ...NO_FINGERPRINT },
   };
   return {
     kind: "linked",
@@ -565,6 +566,7 @@ export async function applySync(
       agreed: row.grams === null ? null : { spoolease: row.grams, tdfp: row.grams },
       tag: row.tag,
       linkedAt: plan.now.toISOString(),
+      fingerprint: { ...NO_FINGERPRINT },
     };
     settle(row, link, { row, ok: true, error: null, created: code });
   }

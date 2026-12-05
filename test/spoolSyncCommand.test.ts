@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { main } from "../src/cli.js";
 import { configDir } from "../src/paths.js";
 import { removeSecret, SECRETS, storeSecret } from "../src/secrets.js";
+import { NO_FINGERPRINT } from "../src/spoolLinks.js";
 import { rememberConsole } from "../src/tuiSettings.js";
 import { installSpoolEaseConfig } from "./bambuStudioSetup.js";
 import {
@@ -183,6 +184,7 @@ describe("bambu-hando 3dfp sync", () => {
         agreed: { spoolease: 564, tdfp: 564 },
         tag: "04A1B2C3D4E5F6",
         linkedAt: "2026-11-15T13:00:00.000Z",
+        fingerprint: NO_FINGERPRINT,
       },
     ]);
     expect((await stat(linkFile())).mode & 0o777).toBe(0o600);

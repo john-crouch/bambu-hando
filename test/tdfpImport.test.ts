@@ -14,6 +14,7 @@ import {
   type TdfpSpool,
 } from "../src/filamentProfiles.js";
 import type { SpoolEaseConnection, SpoolRecord } from "../src/spoolease.js";
+import { NO_FINGERPRINT } from "../src/spoolLinks.js";
 import { applyImport, hasCalibration, importProfile, prepareImport } from "../src/tdfpImport.js";
 import { baseFilamentDir, installBambuStudio, X1C_04, X1C_06 } from "./bambuStudioSetup.js";
 import {
@@ -216,7 +217,14 @@ describe("prepareImport", () => {
         tdSpool({ shortCode: "BAMBU", brand: "Bambu Lab" }),
       ],
       links: [
-        { spoolease: "9", tdfp: "LINKED", agreed: null, tag: null, linkedAt: NOW.toISOString() },
+        {
+          spoolease: "9",
+          tdfp: "LINKED",
+          agreed: null,
+          tag: null,
+          linkedAt: NOW.toISOString(),
+          fingerprint: NO_FINGERPRINT,
+        },
       ],
       spoolease: [seSpool()],
     });
@@ -372,8 +380,22 @@ describe("applyImport", () => {
       ["TWIN", "2", null],
     ]);
     expect(result.links).toEqual([
-      { spoolease: "1", tdfp: "izDGMo7fU", agreed: null, tag: null, linkedAt: NOW.toISOString() },
-      { spoolease: "2", tdfp: "TWIN", agreed: null, tag: null, linkedAt: NOW.toISOString() },
+      {
+        spoolease: "1",
+        tdfp: "izDGMo7fU",
+        agreed: null,
+        tag: null,
+        linkedAt: NOW.toISOString(),
+        fingerprint: NO_FINGERPRINT,
+      },
+      {
+        spoolease: "2",
+        tdfp: "TWIN",
+        agreed: null,
+        tag: null,
+        linkedAt: NOW.toISOString(),
+        fingerprint: NO_FINGERPRINT,
+      },
     ]);
     // Both IDs in one bulk update.
     expect(tdfp.requests.filter((r) => r.method === "PATCH").map((r) => r.body)).toEqual([
