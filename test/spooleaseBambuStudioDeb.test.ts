@@ -2,9 +2,9 @@
 // ABOUTME: Uses a local tagged git repo and a fake built package/ tree, so nothing is compiled, downloaded or installed.
 
 import { execFile } from "node:child_process";
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -128,5 +128,25 @@ describe.runIf(linuxWithDpkg)("package", () => {
     await expect(
       script("package", "--package-dir", empty, "--tag", "2.9.1.70-SpoolEase.2", "--out", empty),
     ).rejects.toThrow(/no built bambu-studio/);
+  });
+});
+
+describe("apt-stage", () => {
+  it("copies the .deb into its own folder under /tmp that apt's _apt user can read", async () => {
+    const privateDir = await mkdtemp(join(tmpdir(), "se-private-"));
+    await chmod(privateDir, 0o700);
+    const deb = join(privateDir, "x_1_amd64.deb");
+    await writeFile(deb, "deb bytes");
+
+    const staged = await script("apt-stage", "--deb", deb);
+    try {
+      expect(dirname(dirname(staged))).toBe("/tmp");
+      expect(staged.endsWith("/x_1_amd64.deb")).toBe(true);
+      expect(await readFile(staged, "utf8")).toBe("deb bytes");
+      expect((await stat(dirname(staged))).mode & 0o777).toBe(0o755);
+      expect((await stat(staged)).mode & 0o777).toBe(0o644);
+    } finally {
+      await rm(dirname(staged), { recursive: true, force: true });
+    }
   });
 });

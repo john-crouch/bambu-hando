@@ -15,6 +15,7 @@ usage() {
 Usage: $(basename "$0") [build] [options]
        $(basename "$0") latest-tag [--remote URL]
        $(basename "$0") package --package-dir DIR --tag TAG [--out DIR]
+       $(basename "$0") apt-stage --deb FILE
 
 build (default): fetch the newest *-SpoolEase.N release tag, build it with the
 repo's BuildLinux.sh, package build/package as a .deb and install it with apt.
@@ -136,6 +137,17 @@ package_deb() {
   printf '%s\n' "$deb"
 }
 
+# A copy of the .deb in its own folder under /tmp, readable by apt's _apt user (~/.cache is private,
+# so apt would fetch it unsandboxed as root); prints the copy's path. The caller removes the folder.
+apt_stage() {
+  local deb="$1" dir
+  [[ -f "$deb" ]] || die "no such .deb: $deb"
+  dir="$(mktemp -d /tmp/${PKG_NAME}-deb.XXXXXX)"
+  chmod 755 "$dir"
+  install -m 644 "$deb" "$dir/"
+  printf '%s\n' "$dir/$(basename "$deb")"
+}
+
 # Puts the tag's tree into the cached checkout, keeping ignored build output (deps/build, build/) between runs.
 checkout_tag() {
   local remote="$1" tag="$2" src="$3"
@@ -158,7 +170,7 @@ checkout_tag() {
 
 build() {
   local tag="" remote="$REMOTE_DEFAULT" workdir="${XDG_CACHE_HOME:-$HOME/.cache}/${PKG_NAME}" out=""
-  local skip_apt="" clean="" install=1 force="" version installed src deb deps_tree deps_stamp build_flags
+  local skip_apt="" clean="" install=1 force="" version installed src deb staged deps_tree deps_stamp build_flags
   while (($#)); do
     case "$1" in
     --tag) tag="${2:?--tag needs a value}"; shift 2 ;;
@@ -217,8 +229,13 @@ build() {
 
   deb="$(package_deb "$src/build/package" "$tag" "$out")"
   if [[ -n "$install" ]]; then
+    staged="$(apt_stage "$deb")"
     log "Installing $deb (sudo apt)"
-    sudo apt-get install -y --reinstall "$deb"
+    sudo apt-get install -y --reinstall "$staged" || {
+      rm -rf "$(dirname "$staged")"
+      die "apt-get install failed"
+    }
+    rm -rf "$(dirname "$staged")"
     log "Installed: launch \"Bambu Studio (SpoolEase)\" from the menu, or run: SSL_CERT_FILE=${CA_BUNDLE} ${PKG_NAME}"
   else
     log "Built $deb"
@@ -250,6 +267,10 @@ main() {
     done
     [[ -n "$package_dir" && -n "$tag" ]] || die "package needs --package-dir and --tag"
     package_deb "$package_dir" "$tag" "$out"
+    ;;
+  apt-stage)
+    [[ "${1:-}" == "--deb" ]] || die "apt-stage needs --deb FILE"
+    apt_stage "${2:?--deb needs a value}"
     ;;
   -h | --help | help) usage ;;
   *) die "unknown command: $command (see --help)" ;;
