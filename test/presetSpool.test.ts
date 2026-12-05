@@ -149,7 +149,12 @@ describe("a spool from a preset", () => {
       presetFolder: "1234567890",
       printers: [X1C_04, X1C_06],
       dryRun: false,
-      spoolease: { host: "127.0.0.1", port: server.port, securityKey: TEST_SECURITY_KEY },
+      spoolease: {
+        host: "127.0.0.1",
+        port: server.port,
+        https: false,
+        securityKey: TEST_SECURITY_KEY,
+      },
       createSpools: true,
     });
 
