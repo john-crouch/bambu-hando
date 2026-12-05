@@ -1,9 +1,9 @@
 // ABOUTME: Tests for `bambu-hando 3dfp import`: the plan it shows, asking first, a full import against the stand-ins,
 // ABOUTME: and the sync that follows keeping the new link (by the link file and by the SpoolEase ID on 3DFP).
 
-import { mkdtemp, readdir, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -154,6 +154,23 @@ describe("bambu-hando 3dfp import", () => {
     const sync = await run("sync", "--dry-run");
     expect(sync.stdout).not.toContain("3DFP only");
     expect(sync.stdout).toContain("#1 SUNLU PETG Elite Mildewed Red ↔ izDGMo7fU");
+  });
+
+  it("refuses with exit 2 while a sync holds the lock, and releases its own when done", async () => {
+    const lock = join(configDir(process.platform, home, {}), "3dfp-sync.lock");
+    await mkdir(dirname(lock), { recursive: true });
+    await writeFile(lock, `${process.pid}\n`, "utf-8");
+    const refused = await run("import", "izDGMo7fU", "--printer-preset", X1C_04, "--yes");
+    expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 2, stdout: "" });
+    expect(refused.stderr).toMatch(
+      /^bambu-hando: error: another bambu-hando sync or import is running \(pid \d+\): try again once it's done/,
+    );
+    expect(spoolease.spools).toHaveLength(0);
+    await expect(readdir(baseFilamentDir(home))).rejects.toThrow();
+
+    await rm(lock);
+    expect((await run("import", "izDGMo7fU", "--printer-preset", X1C_04, "--yes")).code).toBe(0);
+    await expect(readFile(lock, "utf-8")).rejects.toThrow(/ENOENT/);
   });
 
   it("exits 0 for a code given twice, and 2 for an unknown printer", async () => {

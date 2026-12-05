@@ -262,6 +262,32 @@ describe("bambu-hando 3dfp sync", () => {
     });
   });
 
+  it("refuses with exit 2 while another sync holds the lock, reading and writing nothing", async () => {
+    const lock = join(configDir(process.platform, home, {}), "3dfp-sync.lock");
+    await mkdir(dirname(lock), { recursive: true });
+    // This process is alive, so its pid holds the lock.
+    await writeFile(lock, `${process.pid}\n`, "utf-8");
+    const before = tdfp.requests.length;
+    const { code, stdout, stderr } = await sync("--yes");
+    expect({ code, stdout }).toEqual({ code: 2, stdout: "" });
+    expect(stderr).toBe(
+      `bambu-hando: error: another bambu-hando sync or import is running (pid ${process.pid}): try again once it's done (if no bambu-hando is running, delete ~/.config/bambu-hando/3dfp-sync.lock)\n`,
+    );
+    expect(tdfp.requests.length).toBe(before);
+    expect(spoolease.requests.filter((r) => r.path === "/api/spools")).toEqual([]);
+    await expect(stat(linkFile())).rejects.toThrow();
+    expect(await readFile(lock, "utf-8")).toBe(`${process.pid}\n`);
+  });
+
+  it("releases the lock when it's done, and when it fails", async () => {
+    const lock = join(configDir(process.platform, home, {}), "3dfp-sync.lock");
+    expect((await sync("--yes")).code).toBe(0);
+    await expect(stat(lock)).rejects.toThrow();
+    tdfp.quota.remaining = 0;
+    expect((await sync("--yes", "--refresh")).code).toBe(2);
+    await expect(stat(lock)).rejects.toThrow();
+  });
+
   it("applies without asking with --yes", async () => {
     expect((await sync("--yes")).code).toBe(0);
     expect(asked).toEqual([]);

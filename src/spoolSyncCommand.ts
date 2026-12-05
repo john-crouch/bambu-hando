@@ -16,7 +16,7 @@ import {
 } from "./filamentProfilesConnect.js";
 import { tildePath } from "./paths.js";
 import { holdsSecret, InvalidSecretError, KEY_ARGUMENT_ERROR } from "./secrets.js";
-import { SpoolEaseClient, type SpoolRecord } from "./spoolease.js";
+import { SpoolEaseClient, type SpoolEaseConnection, type SpoolRecord } from "./spoolease.js";
 import {
   type ConsoleSettings,
   consoleSettings,
@@ -36,6 +36,7 @@ import {
   type WeightVerdict,
 } from "./spoolSync.js";
 import { checkKey, KeyCheckError } from "./sync.js";
+import { SyncLockedError, withSyncLock } from "./syncLock.js";
 
 export interface SyncIo {
   stdout: (text: string) => void;
@@ -252,16 +253,20 @@ function reportSetAside(setAside: string | null, io: SyncIo): void {
   if (setAside) io.stderr(`The unreadable spool link file was kept as ${tildePath(setAside)}.\n`);
 }
 
-async function run(argv: string[], io: SyncIo): Promise<number> {
-  // Before parsing: parseArgs quotes an unknown option, and a key typed there would be printed back.
-  if (argv.some(holdsSecret)) throw new SyncUsageError(KEY_ARGUMENT_ERROR);
-  const { values, positionals } = parseArgs({
+const parse = (argv: string[]) =>
+  parseArgs({
     args: argv,
     options: OPTIONS,
     allowPositionals: true,
     allowNegative: true,
     strict: true,
   });
+type SyncValues = ReturnType<typeof parse>["values"];
+
+async function run(argv: string[], io: SyncIo): Promise<number> {
+  // Before parsing: parseArgs quotes an unknown option, and a key typed there would be printed back.
+  if (argv.some(holdsSecret)) throw new SyncUsageError(KEY_ARGUMENT_ERROR);
+  const { values, positionals } = parse(argv);
   if (values.help) {
     io.stdout(SYNC_USAGE);
     return 0;
@@ -296,6 +301,17 @@ async function run(argv: string[], io: SyncIo): Promise<number> {
   } catch (err) {
     throw err instanceof MissingKeyError ? new SyncUsageError(err.message) : err;
   }
+  return withSyncLock(() => planAndApply(io, values, choices, api, connection));
+}
+
+/** Reads both sides and the links, plans, asks and applies: under the sync lock, so no other run changes them meanwhile. */
+async function planAndApply(
+  io: SyncIo,
+  values: SyncValues,
+  choices: SyncChoices,
+  api: FilamentProfilesConnection,
+  connection: SpoolEaseConnection,
+): Promise<number> {
   const spoolease = new SpoolEaseClient(connection);
   await checkKey(spoolease);
   const seSpools = await spoolease.listSpools();
@@ -412,6 +428,7 @@ export async function spoolSyncCommand(argv: string[], io: SyncIo): Promise<numb
     io.stderr(`bambu-hando: error: ${errorMessage(err)}\n`);
     const keyOrQuota =
       err instanceof SyncPlanError ||
+      err instanceof SyncLockedError ||
       err instanceof QuotaError ||
       (err instanceof FilamentProfilesError && (err.status === 401 || err.status === 402));
     return keyOrQuota ? 2 : 1;

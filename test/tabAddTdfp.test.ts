@@ -1,15 +1,16 @@
 // ABOUTME: Tests for importing your 3DFilamentProfiles spools from the Add tab: the source, its list and states, ticking,
 // ABOUTME: the review (records catalog first, calls counted) and the run, its commands run against the stand-in servers.
 
-import { mkdtemp, readdir, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { connectFilamentProfiles } from "../src/filamentProfilesConnect.js";
 import { configDir } from "../src/paths.js";
 import { linksPath, NO_FINGERPRINT, saveLinks } from "../src/spoolLinks.js";
+import { syncLockPath } from "../src/syncLock.js";
 import { press } from "../src/tui/core/keys.js";
 import type { AppMsg, Ctx } from "../src/tui/core/types.js";
 import type { FormValues } from "../src/tui/core/values.js";
@@ -324,6 +325,34 @@ describe("importing", () => {
     expect(d.of("app/toast")).toMatchObject([{ tone: "failed" }]);
     // Not imported: it stays on the list, ticked, for another try.
     expect(d.model.tdfp.list.rows.map((r) => r.spool.shortCode)).toContain("izDGMo7fU");
+  });
+
+  it("a while a sync holds the lock imports nothing and asks exit 2; the lock is left to its holder", async () => {
+    const d = openTdfp(driver(context()));
+    await d.settle();
+    await d.key(key("space"), key("right")).settle();
+    await mkdir(dirname(syncLockPath()), { recursive: true });
+    // This process is alive, so its pid holds the lock.
+    await writeFile(syncLockPath(), `${process.pid}\n`, "utf-8");
+    await d.key(key("a")).settle();
+    expect(d.model.tdfp.run).toMatchObject({
+      state: "failed",
+      error: expect.stringMatching(/^another bambu-hando sync or import is running/),
+    });
+    const [finished] = d.of("app/runFinished");
+    expect(finished?.summary).toMatchObject({ ok: false, exitCode: 2 });
+    expect(spoolease.spools).toHaveLength(0);
+    await expect(readdir(baseFilamentDir(home))).rejects.toThrow();
+    expect(await readFile(syncLockPath(), "utf-8")).toBe(`${process.pid}\n`);
+  });
+
+  it("a releases the lock once the import is done", async () => {
+    const d = openTdfp(driver(context()));
+    await d.settle();
+    await d.key(key("space"), key("right")).settle();
+    await d.key(key("a")).settle();
+    expect(d.model.tdfp.run?.state).toBe("done");
+    await expect(readFile(syncLockPath(), "utf-8")).rejects.toThrow(/ENOENT/);
   });
 
   it("a with nothing importable says so and runs nothing", async () => {
