@@ -223,6 +223,7 @@ function itemView(
   key: CheckSection["key"],
   text: string,
   groups: Map<string, UserPreset[]>,
+  knownPrinters: readonly string[] | undefined,
 ): ItemView {
   const plain: ItemView = { text, name: text, target: null };
   switch (key) {
@@ -263,15 +264,18 @@ function itemView(
       // comma-split list can hold. Add refuses the others, so the action isn't offered on them. A heuristic: Add
       // checks the exact path a run keeps (the preset's own name as the file name, under base/), so a base/ file
       // whose JSON name differs from its file name is still offered here and then refused on Find, saying why.
+      // Of those, one for a printer the installed BambuStudio lists: a run for one it doesn't stops before the spool.
       const comma = first.name.includes(",");
-      const lanePath = comma
-        ? undefined
-        : group.find((p) => basename(dirname(p.path)) === "base")?.path;
+      const known = knownPrinters ? new Set(knownPrinters) : null;
+      const based = group.filter((p) => basename(dirname(p.path)) === "base");
+      const lanePath = comma ? undefined : based.find((p) => !known || known.has(p.printer))?.path;
       const note = comma
         ? "No spool from this preset: its name has a comma, which SpoolEase's list can't hold"
         : lanePath
           ? undefined
-          : "No spool from this preset: its files are outside filament/base/, where a run keeps presets";
+          : based.length > 0
+            ? "No spool from this preset: the installed BambuStudio doesn't list its printers"
+            : "No spool from this preset: its files are outside filament/base/, where a run keeps presets";
       return first.filamentId
         ? {
             text,
@@ -305,7 +309,7 @@ function itemView(
 /** A section's items as rows to act on. */
 export function itemViews(section: CheckSection, data: CheckData): ItemView[] {
   const groups = presetGroups(data.presets);
-  return section.items.map((text) => itemView(section.key, text, groups));
+  return section.items.map((text) => itemView(section.key, text, groups, data.knownPrinters));
 }
 
 /** Section titles short enough for the sections pane; the full title heads the items pane. */

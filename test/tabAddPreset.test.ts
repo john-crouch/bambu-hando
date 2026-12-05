@@ -269,6 +269,34 @@ describe("a spool from a preset", () => {
     expect((await loadTuiSettings()).printers).toEqual([]);
   });
 
+  it("runs for the printer BambuStudio knows when a sibling names one it doesn't, and creates the spool", async () => {
+    const path = await presetFile();
+    const h2d = join(
+      baseFilamentDir(home),
+      "Polymaker PETG Galaxy Teal @Bambu Lab H2D 0.4 nozzle.json",
+    );
+    const sibling = JSON.parse(await readFile(path, "utf-8"));
+    await writeFile(
+      h2d,
+      presetJson({ ...sibling, name: "Polymaker PETG Galaxy Teal @Bambu Lab H2D 0.4 nozzle" }),
+    );
+    const before = await readFile(h2d);
+    const d = start();
+    d.msg(link(path));
+    await d.settle();
+    expect(d.model.preset?.printers).toEqual([X1C_04]);
+    d.key(press("home"), press("enter"));
+    await d.settle();
+    d.key(press("a"));
+    await d.settle();
+    expect(d.model.run?.state).toBe("done");
+    expect(server.spools).toHaveLength(1);
+    expect(await readFile(h2d)).toEqual(before);
+    expect((await readdir(baseFilamentDir(home))).sort()).toEqual(
+      [basename(h2d), basename(path)].sort(),
+    );
+  });
+
   it.each([
     [{ skipSpoolease: true }, /SpoolEase is skipped/],
     [{ host: "" }, /SpoolEase needs a host/],
