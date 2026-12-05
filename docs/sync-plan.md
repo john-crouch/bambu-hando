@@ -1,0 +1,85 @@
+# Spool sync plan
+
+How [sync-scenarios.md](sync-scenarios.md) gets built. Scenario IDs (A1, B5, ...) refer to that file.
+Every phase is test first (a failing planner or command test for each scenario it covers, then the code),
+keeps `npm test` pristine, and ends in its own commit. Unit tests drive `planSync` with records like the
+2026-12-05 probe; integration tests run `3dfp sync` against `test/spooleaseServer.ts` and
+`test/filamentProfilesServer.ts`; e2e tests run the built binary (`test/spoolSync.e2e.test.ts`, and
+`test/tui.e2e.test.ts` for the TUI phases).
+
+## Phase 1: link book version 2
+
+Storage only: nothing the planner decides changes yet, except that links record more.
+
+- `spoolLinks.ts`: the version 2 book (spool links with fingerprints, filament links, brand aliases,
+  answers, location map), migration from version 1 on read, the unreadable-file set-aside kept.
+- A lock around plan and apply (`configDir()/3dfp-sync.lock`, holder's pid; a dead holder's lock is
+  taken over) (E6).
+- `spoolSync.ts` / `tdfpImport.ts`: links and imports record fingerprints and filament links (A1, A7).
+- Tests: v1 fixture → v2 with nothing lost; round trip; a damaged entry dropped alone; lock held,
+  released, taken over from a dead pid.
+
+## Phase 2: the planner keeps what it knows
+
+The four wrong results of the probe become right, and remembered answers start to count.
+
+- Deleted on 3DFP is never re-added (C4); deleted in SpoolEase sets 0 g when used up, else asks (C3).
+- Filament links decide adds before names (A6); the variant guard (B5); brand aliases (B6).
+- Fingerprint checks: silent updates for merges and fitting corrections, else a question (C5, C7, B7).
+- The split answers for uneven counts (B3, B4) and the duplicate answer (B8).
+- New row kinds for the questions, each with its answers; `SyncChoices` grows to carry them.
+- `spoolSyncCommand.ts`: flags for the answers (`--distinct <id>=<code>`, `--local <id>`,
+  `--same <id>=<filament>`, `--duplicate <id>=<id|code>`, `--used-up <id>`, `--restore <id>`,
+  `--keep <id>`, `--replace <id>`, `--forget <id>`), `--note` with `--add`, `--only <id>` (A5), and a
+  report line per question naming its flags.
+- Tests: the Overture case (old and new formula, one linked and none linked), the probe's four cases,
+  each answer remembered and suppressing its question on the next run, each answer falling away when
+  its subject changes, `--only` touching nothing else.
+
+## Phase 3: pairing evidence
+
+- The evidence chain for N:N (B2): location, weight margin, `added_time` vs purchase date; "pair them
+  any way" as an answer.
+- Tags for what's still unresolved (A2): per-spool reads only for candidates that could have a tag,
+  counted in the plan's calls and stopped by the quota like any other call.
+- Tests: pairs separated by each kind of evidence, pairs too close to call, a used-up quota leaving
+  them asked rather than guessed.
+
+## Phase 4: location and notes
+
+- `SpoolRecord` keeps assigned and actual locations apart (today `location` merges them).
+- The location map: SpoolEase assigned location → 3DFP saved location, pushed in the linked row's update;
+  unmapped locations reported. `3dfp sync --map-location "<spoolease>=<3dfp>"`.
+- Notes on add from the SpoolEase note, plus `--note` (D).
+- Tests: mapped, unmapped and cleared locations; the actual location never sent; notes only on `POST`.
+
+## Phase 5: TUI
+
+Follows the `tui-ux` skill.
+
+- A 3DFP sync page: the plan's rows, the questions with their answers on each row, the evidence shown
+  for pairing questions, the calls it costs, then apply.
+- The Add tab's Run summary: "Push to 3DFP now" (the planner run on the spools just created) (A5).
+- An empty suggestion offers one online search (A3, E5).
+- Settings: the location map.
+- Tests: update tests with `press()`, render tests at 80x24 and 120x36, a PTY e2e run through a variant
+  question.
+
+## Phase 6: preset to spool
+
+- Check tab: presets with no spool, and "Create spool from this preset" into the Add flow at Weights
+  (A10).
+- Tests: the check's new section, the action's model, an e2e creating one spool.
+
+## Phase 7: calibration changes
+
+- A changed `spool_properties` on a linked spool is noticed from the list; asking spends the one profile
+  call and rewrites the presets through the import's path (D).
+- Tests: unchanged properties cost nothing, a change asks, an answer writes the presets.
+
+## Order and parallel work
+
+Phases 1 → 2 → 3 → 4 touch the same files (`spoolSync.ts`, `spoolLinks.ts`, `spoolSyncCommand.ts`)
+and go in order. Phase 6 touches none of them and can run in parallel through `/fanout` at any time.
+Phase 5 needs 2 (its rows) and gains pages as 3 and 4 land. Phase 7 needs 1. Before asking Max to
+push: the `verifier` agent with these two docs as the spec, `/code-review` and `/security-review`.
