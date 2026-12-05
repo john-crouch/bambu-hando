@@ -23,7 +23,7 @@ import {
 import { fitText, textWidth, truncate } from "../../ui/text.js";
 import { COLORS } from "../../ui/theme.js";
 import { pageArea } from "./layout.js";
-import type { AddModel, RunModel } from "./model.js";
+import { type AddModel, laneValues, type RunModel } from "./model.js";
 import {
   COLUMN_TITLES,
   failureText,
@@ -132,8 +132,9 @@ const NOTE_COLORS: Record<Note["tone"], string> = {
 const TARGET_LABEL = 11;
 
 /** The targets card: every place the run writes to. */
-function targetRows(ctx: Ctx, width: number): DetailRow[] {
-  const t = runTargets(ctx.values);
+function targetRows(model: AddModel, ctx: Ctx, width: number): DetailRow[] {
+  // A preset's lane runs for its own printers and keeps its presets: the card says what the run does.
+  const t = runTargets(laneValues(model, ctx.values));
   // The words after the URL, fewer of them when the card is narrow, so none is cut.
   const writes = t.createSpools
     ? ["filaments + new spools", "filaments + spools", "+ new spools"]
@@ -202,7 +203,7 @@ function Card({ model, ctx, width }: { model: AddModel; ctx: Ctx; width: number 
         width={width}
         height={5}
       >
-        <Detail rows={targetRows(ctx, inner.width)} width={inner.width} />
+        <Detail rows={targetRows(model, ctx, inner.width)} width={inner.width} />
       </Panel>
     );
   if (run.state === "running") {

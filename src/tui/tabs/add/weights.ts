@@ -8,7 +8,7 @@ import {
   type WeightGroup,
 } from "../../../spoolWeights.js";
 import { formatGrams } from "../../ui/format.js";
-import { SPOOLMANDB_LABEL } from "./catalog.js";
+import { type Entry, PRESET_LABEL, SPOOLMANDB_LABEL } from "./catalog.js";
 
 export interface WeightItem {
   label: string;
@@ -121,10 +121,11 @@ export function itemIndex(items: WeightItem[], choice: WeightChoice | undefined)
 }
 
 /** Where a brand's filaments come from, as the label of the "source's weight" item. */
-export function weightSourceName(origins: ("db" | "import")[], importName: string | null): string {
+export function weightSourceName(origins: Entry["origin"][], importName: string | null): string {
   const names = [
     ...(origins.includes("db") ? [SPOOLMANDB_LABEL] : []),
     ...(origins.includes("import") ? [importName ?? "Imported file"] : []),
+    ...(origins.includes("preset") ? [PRESET_LABEL] : []),
   ];
   return names.join(" and ") || SPOOLMANDB_LABEL;
 }

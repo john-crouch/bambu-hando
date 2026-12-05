@@ -20,7 +20,14 @@ export interface UserPreset {
 }
 
 export interface CheckSection {
-  key: "csvOnly" | "unknownCode" | "badRows" | "presetsOnly" | "presetsNoId" | "noCode";
+  key:
+    | "csvOnly"
+    | "unknownCode"
+    | "badRows"
+    | "presetsOnly"
+    | "presetsNoSpool"
+    | "presetsNoId"
+    | "noCode";
   title: string;
   /** What it means and what to do about it. */
   why: string;
@@ -33,7 +40,8 @@ export interface CheckSection {
 // SpoolEase takes a Bambu Lab spool's code from its tag, so those codes need no custom filament.
 const BAMBU_CODE = /^GF/;
 
-function splitPresetName(name: string): { name: string; printer: string } {
+/** A preset's name split into the filament's name and the printer after " @" ("" when there's none). */
+export function splitPresetName(name: string): { name: string; printer: string } {
   const at = name.lastIndexOf(" @");
   return at < 0 ? { name, printer: "" } : { name: name.slice(0, at), printer: name.slice(at + 2) };
 }
@@ -110,16 +118,25 @@ export function checkSync({ presets, csv, spools }: CheckInput): CheckSection[] 
   });
 
   const presetIds = new Set(presets.map((p) => p.filamentId));
+  const spooled = new Set(spools.map((s) => s.slicerFilament).filter(Boolean));
   const presetsOnly = new Map<string, [UserPreset, ...UserPreset[]]>();
+  const presetsNoSpool = new Map<string, [UserPreset, ...UserPreset[]]>();
   const presetsNoId = new Map<string, [UserPreset, ...UserPreset[]]>();
   for (const preset of presets) {
-    if (names.has(preset.filamentId)) continue;
-    const [groups, key] = preset.filamentId
-      ? [presetsOnly, preset.filamentId]
-      : [presetsNoId, preset.name];
-    groups.set(key, [...(groups.get(key) ?? []), preset]);
+    // Each preset goes to one section at most: no ID, else no custom filament row (so no spool can name it
+    // in SpoolEase's terms), else a row but no spool.
+    const [groups, key] = !preset.filamentId
+      ? [presetsNoId, preset.name]
+      : !names.has(preset.filamentId)
+        ? [presetsOnly, preset.filamentId]
+        : !spooled.has(preset.filamentId)
+          ? [presetsNoSpool, preset.filamentId]
+          : [null, ""];
+    if (groups) groups.set(key, [...(groups.get(key) ?? []), preset]);
   }
   const printersOf = (group: UserPreset[]): string => group.map((p) => p.printer).join(", ");
+  const withId = (group: UserPreset[]): string =>
+    `${group[0]?.name} (${group[0]?.filamentId}) · ${printersOf(group)}`;
 
   return [
     {
@@ -155,11 +172,16 @@ export function checkSync({ presets, csv, spools }: CheckInput): CheckSection[] 
     {
       key: "presetsOnly",
       title: "BambuStudio presets SpoolEase doesn't know",
-      why: "Fine for filaments you only use in BambuStudio; sync one to give its spools a preset in the AMS.",
+      why: "Fine for filaments you only use in BambuStudio; sync one (or create a spool from it in the TUI) to give its spools a preset in the AMS.",
       problem: false,
-      items: [...presetsOnly.values()]
-        .map((group) => `${group[0].name} (${group[0].filamentId}) · ${printersOf(group)}`)
-        .sort(byName),
+      items: [...presetsOnly.values()].map(withId).sort(byName),
+    },
+    {
+      key: "presetsNoSpool",
+      title: "BambuStudio presets without a spool",
+      why: 'SpoolEase knows these but no spool uses them: fine for filaments you don\'t own. For one you do, "Create spool from this preset" in the TUI adds it.',
+      problem: false,
+      items: [...presetsNoSpool.values()].map(withId).sort(byName),
     },
     {
       key: "presetsNoId",

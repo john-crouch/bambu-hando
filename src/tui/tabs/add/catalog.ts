@@ -11,6 +11,8 @@ import { formatGrams, formatRange, plural } from "../../ui/format.js";
 export const SPOOLMANDB_LABEL = "SpoolmanDB";
 export const TDFP_LABEL = "Your 3DFilamentProfiles spools";
 export const OTHER_COLOR = "Other color…";
+/** Where a spool made from a BambuStudio preset comes from, as Weights and the run's summary say it. */
+export const PRESET_LABEL = "the BambuStudio preset";
 
 /**
  * What Find lists: SpoolmanDB (with the session's own colors), the profiles of an imported file or URL, and how
@@ -77,7 +79,13 @@ export type FindRow =
 export interface Entry {
   key: string;
   profile: FilamentProfile;
-  origin: "db" | "import";
+  /** preset: Check's "Create spool from this preset", a run of its own (model.preset). */
+  origin: "db" | "import" | "preset";
+}
+
+/** The selection key of a profile read from a BambuStudio preset file. */
+export function presetKey(path: string): string {
+  return `preset:${path}`;
 }
 
 const byName = (a: string, b: string): number =>

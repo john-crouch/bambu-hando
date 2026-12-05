@@ -1,6 +1,8 @@
 // ABOUTME: What the Check tab shows from the sync check: its state, a row per section, the headline and its layout.
 // ABOUTME: Pure functions over the shell's check resource and the session's values; the console URL never has the key.
 
+import { basename, dirname } from "node:path";
+
 import { type CheckSection, checkCounts, checkSync, type UserPreset } from "../../../syncCheck.js";
 import type { CheckData, Ctx } from "../../core/types.js";
 import { consoleUrl, panelInner, plural, textWidth } from "../../ui/index.js";
@@ -142,7 +144,9 @@ export type ItemTarget =
   /** name, when known, lets Add search for a filament it can't find by ID. */
   | { kind: "add"; id: string; name?: string }
   | { kind: "spools"; id: string }
-  | { kind: "ids"; paths: string[] };
+  | { kind: "ids"; paths: string[] }
+  /** Create spool from this preset: Add opens at Weights on a profile read from the file. */
+  | { kind: "preset"; path: string };
 
 /** An item as the items pane draws it: the name apart from codes and printers, and what fixes it. */
 export interface ItemView {
@@ -157,6 +161,10 @@ export interface ItemView {
   spool?: string;
   /** A preset's files, one per printer. */
   files?: number;
+  /** The preset file a spool can be created from (s), when the item is a preset with an ID. */
+  preset?: string;
+  /** Why a preset with an ID can't make a spool, shown under the items while it's highlighted. */
+  note?: string;
   target: ItemTarget | null;
 }
 
@@ -164,8 +172,18 @@ export interface ItemView {
 export function targetLabel(target: ItemTarget): string {
   if (target.kind === "ids") return "give it an ID";
   if (target.kind === "spools") return "show it in Spools";
+  if (target.kind === "preset") return SPOOL_FROM_PRESET_HINT;
   // Add opens on the filament, searches for it by name, or says how to import it: "sync" would promise too much.
   return "find it in Add";
+}
+
+/** The footer's words for creating a spool from a preset, and the palette's title for it. */
+export const SPOOL_FROM_PRESET_HINT = "create a spool";
+export const SPOOL_FROM_PRESET = "Create spool from this preset";
+
+/** Add's deep link for creating a spool from a preset: "preset:<the preset's file>". */
+export function presetFocus(path: string): string {
+  return `preset:${path}`;
 }
 
 /** Add's deep link for a filament: "id:<filament ID>|name:<name>" (the name without "|", left out when empty). */
@@ -181,7 +199,8 @@ const SPOOL = /^#(\S+) ?(.*)$/;
 
 /**
  * The presets behind the preset items, keyed by the item's text exactly as syncCheck writes it:
- * "<name> (<id>) · <printers>" for presets SpoolEase lacks, "<name> · <printers>" for presets without an ID.
+ * "<name> (<id>) · <printers>" for presets SpoolEase lacks or no spool uses, "<name> · <printers>" for presets
+ * without an ID.
  */
 function presetGroups(presets: readonly UserPreset[]): Map<string, UserPreset[]> {
   const byKey = new Map<string, UserPreset[]>();
@@ -233,12 +252,26 @@ function itemView(
         : plain;
     }
     case "presetsOnly":
+    case "presetsNoSpool":
     case "presetsNoId": {
       const group = groups.get(text);
       const first = group?.[0];
       if (!group || !first) return plain;
       const printers = shortPrinters(group.map((p) => p.printer));
       const files = group.length;
+      // The file Add can make a spool from: one where a run keeps it (filament/base/), with a name SpoolEase's
+      // comma-split list can hold. Add refuses the others, so the action isn't offered on them. A heuristic: Add
+      // checks the exact path a run keeps (the preset's own name as the file name, under base/), so a base/ file
+      // whose JSON name differs from its file name is still offered here and then refused on Find, saying why.
+      const comma = first.name.includes(",");
+      const lanePath = comma
+        ? undefined
+        : group.find((p) => basename(dirname(p.path)) === "base")?.path;
+      const note = comma
+        ? "No spool from this preset: its name has a comma, which SpoolEase's list can't hold"
+        : lanePath
+          ? undefined
+          : "No spool from this preset: its files are outside filament/base/, where a run keeps presets";
       return first.filamentId
         ? {
             text,
@@ -246,7 +279,15 @@ function itemView(
             code: first.filamentId,
             printers,
             files,
-            target: { kind: "add", id: first.filamentId, name: first.name },
+            ...(lanePath ? { preset: lanePath } : {}),
+            ...(note ? { note } : {}),
+            // With SpoolEase's row there already, the spool is all that's missing.
+            target:
+              key !== "presetsNoSpool"
+                ? { kind: "add", id: first.filamentId, name: first.name }
+                : lanePath
+                  ? { kind: "preset", path: lanePath }
+                  : null,
           }
         : {
             text,
@@ -273,6 +314,7 @@ export const SHORT_TITLES: Record<CheckSection["key"], string> = {
   unknownCode: "Spools of unknown filaments",
   badRows: "Misread filament rows",
   presetsOnly: "Presets SpoolEase lacks",
+  presetsNoSpool: "Presets without a spool",
   presetsNoId: "Presets without an ID",
   noCode: "Spools without a code",
 };
@@ -283,6 +325,7 @@ export const TINY_TITLES: Record<CheckSection["key"], string> = {
   unknownCode: "Unknown filament",
   badRows: "Misread rows",
   presetsOnly: "Not in SpoolEase",
+  presetsNoSpool: "No spool",
   presetsNoId: "No filament ID",
   noCode: "No filament code",
 };
@@ -399,7 +442,11 @@ export function offlineLines(
  */
 export function itemCount(section: CheckSection, items: readonly ItemView[]): string[] {
   if (items.length === 0) return ["none"];
-  if (section.key === "presetsOnly" || section.key === "presetsNoId") {
+  if (
+    section.key === "presetsOnly" ||
+    section.key === "presetsNoSpool" ||
+    section.key === "presetsNoId"
+  ) {
     const files = items.reduce((sum, item) => sum + (item.files ?? 1), 0);
     const presets = plural(items.length, "preset");
     return files === items.length ? [presets] : [`${presets}, ${plural(files, "file")}`, presets];
@@ -414,7 +461,27 @@ export function fixCount(fixes: readonly { name: string }[]): string {
   return fixes.length === presets ? text : `${text}, ${plural(fixes.length, "file")}`;
 }
 
-/** Items the items pane shows at once, below the section's why and a gap. */
+/**
+ * The highlighted item's note wrapped to the items pane, and the lines kept for it under the items: a gap and the
+ * longest note's lines when any item of the section has one, so the list doesn't jump as the cursor moves.
+ */
+export function noteLines(
+  ctx: Ctx,
+  data: CheckData,
+  section: CheckSection,
+  focus: "sections" | "items",
+  item: number,
+): { room: number; lines: string[] } {
+  const notes = itemViews(section, data).map((view) => view.note);
+  if (!notes.some(Boolean)) return { room: 0, lines: [] };
+  const { right, height } = checkLayout(ctx, data, focus);
+  const width = panelInner(right, height).width - 2 * PAD;
+  const wrap = (note: string | undefined) => (note ? wrapText(note, width) : []);
+  const longest = Math.max(...notes.map((note) => wrap(note).length));
+  return { room: 1 + longest, lines: focus === "items" ? wrap(notes[item]) : [] };
+}
+
+/** Items the items pane shows at once, below the section's why and a gap, above any note. */
 export function itemRows(
   ctx: Ctx,
   data: CheckData | undefined,
@@ -424,7 +491,10 @@ export function itemRows(
   const { right, height } = checkLayout(ctx, data, focus);
   return Math.max(
     1,
-    panelInner(right, height).height - whyLines(ctx, data, section, focus).length - 1,
+    panelInner(right, height).height -
+      whyLines(ctx, data, section, focus).length -
+      1 -
+      (data ? noteLines(ctx, data, section, focus, 0).room : 0),
   );
 }
 

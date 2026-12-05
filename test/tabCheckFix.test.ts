@@ -332,6 +332,7 @@ describe("a console that can't be reached", () => {
       ["unknownCode", "offline"],
       ["badRows", "offline"],
       ["presetsOnly", "offline"],
+      ["presetsNoSpool", "offline"],
       ["presetsNoId", "note"],
       ["noCode", "offline"],
     ]);

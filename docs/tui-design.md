@@ -137,6 +137,28 @@ The sync check as pages (Presets · Custom filaments · Spools), each with a cou
 what's wrong and how to fix it. `f` gives filament IDs to presets without one (review, then `a`). `r`
 checks again.
 
+**Create spool from this preset.** A BambuStudio preset isn't a spool you own, so nothing makes one on its own.
+"BambuStudio presets without a spool" (a note) lists presets SpoolEase has a custom filament row for but no
+spool uses, one item per filament ID with its printers; presets SpoolEase has no row for stay in "BambuStudio
+presets SpoolEase doesn't know" only, so no preset is listed twice. `enter` on an item of the first (`s` on one
+of the second, where `enter` still finds the filament in Add; the palette too) sends Add `preset:<file>`: Add
+reads the preset back into its profile (`presetProfile.ts`: name without " @<printer>", filament ID, vendor,
+material, color (else the color name's), nozzle range, density, diameter, print settings; no spool weights)
+and opens Weights on it alone, as a lane of its own: Review and Run take only the preset, and Find's ticks,
+weight choices and other edits stay for the next run. `esc` back to Find drops the lane. The lane runs for the
+preset's own printers (every printer that filament ID has a kept preset for under `filament/base/`), never
+Settings' printers, and never overwrites, whatever Settings says (`laneValues`): every preset is kept as it is,
+none is written, and only the custom filament row (its range the kept preset's) and one spool are. The lane's
+printers are never remembered as the next run's. Without a console to put the spool on (SpoolEase skipped, or
+no host or key) the action goes back to Find saying so; with "Create spools" off, Review shows the custom
+filament alone and says so.
+
+The action isn't offered on a preset Add would refuse: one whose files are all outside `filament/base/` (a run
+would write a second preset of the same name there) or whose name has a comma (SpoolEase's list splits rows on
+every comma). Presets that inherit a system preset aren't listed by the check at all (they share its filament
+ID). Add still refuses, saying why on Find, a preset without a filament ID, material or nozzle range, or one
+that inherits a system preset.
+
 ### Settings
 Pages: BambuStudio (preset folder, printers, overwrite) · SpoolEase (host, port, key, HTTPS, skip, create
 spools, `t` tests the connection) · Labels (printer, size, fields) · Import (file or URL, diameter).
