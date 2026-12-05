@@ -14,10 +14,15 @@ const real = await vi.importActual<typeof fs>("node:fs/promises");
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof fs>();
-  return { ...actual, rename: vi.fn(actual.rename), link: vi.fn(actual.link) };
+  return {
+    ...actual,
+    rename: vi.fn(actual.rename),
+    link: vi.fn(actual.link),
+    stat: vi.fn(actual.stat),
+  };
 });
 
-const { link, rename } = await import("node:fs/promises");
+const { link, rename, stat } = await import("node:fs/promises");
 
 /** link failing as it does where the filesystem has no hard links. */
 function noHardLinks(code: string): void {
@@ -43,6 +48,23 @@ describe("taking over a dead holder's lock", () => {
     vi.mocked(rename).mockImplementation(real.rename);
     vi.mocked(link).mockReset();
     vi.mocked(link).mockImplementation(real.link);
+    vi.mocked(stat).mockReset();
+    vi.mocked(stat).mockImplementation(real.stat);
+  });
+
+  it("looks again, moving nothing, when the lock was replaced after it was read", async () => {
+    const other = `${process.ppid}\n`;
+    vi.mocked(stat).mockImplementationOnce(async (target, options) => {
+      // Another run took the dead lock over between this one reading it and taking it over. The new file is made
+      // before the old one goes, so it can't reuse its inode.
+      await writeFile(`${path}.other`, other, "utf-8");
+      await real.rename(`${path}.other`, path);
+      return real.stat(target, options);
+    });
+    await expect(withSyncLock(async () => {}, path)).rejects.toThrow(`(pid ${process.ppid})`);
+    expect(vi.mocked(rename)).not.toHaveBeenCalled();
+    expect(await readFile(path, "utf-8")).toBe(other);
+    expect(await readdir(dir)).toEqual(["3dfp-sync.lock"]);
   });
 
   it("puts back the lock another run took meanwhile, and refuses, naming that run", async () => {
