@@ -125,6 +125,8 @@ describe.runIf(linuxWithDpkg)("package", () => {
       "Exec=env SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt /opt/spoolease-bambu-studio/bambu-studio %U\n",
     );
     expect(desktop).toContain("Icon=spoolease-bambu-studio\n");
+    // The window's WM_CLASS is bambu-studio.BambuStudio: without this, panels show a generic icon for it.
+    expect(desktop).toContain("StartupWMClass=BambuStudio\n");
     expect(desktop).toContain("Name=Bambu Studio (SpoolEase)\n");
     expect(desktop).toContain("x-scheme-handler/bambustudio;");
   });

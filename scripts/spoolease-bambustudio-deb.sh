@@ -73,6 +73,7 @@ MimeType=model/stl;model/3mf;application/vnd.ms-3mfdocument;application/prs.wave
 Categories=Graphics;3DGraphics;Engineering;
 Keywords=3D;Printing;Slicer;slice;3D;printer;convert;gcode;stl;obj;amf;SLA;SpoolEase
 StartupNotify=false
+StartupWMClass=BambuStudio
 EOF
 }
 
