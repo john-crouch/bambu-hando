@@ -131,6 +131,31 @@ describe.runIf(linuxWithDpkg)("package", () => {
     expect(desktop).toContain("x-scheme-handler/bambustudio;");
   });
 
+  it("adds SpoolEase's own resources, which BuildLinuxImage.sh leaves out, where the app looks for them", async () => {
+    const pkg = await fakeBuild();
+    const seResources = join(await mkdtemp(join(tmpdir(), "se-res-")), "resources");
+    await mkdir(join(seResources, "web"), { recursive: true });
+    await writeFile(join(seResources, "web", "unavailable.html"), "<p>unavailable</p>");
+    const out = await mkdtemp(join(tmpdir(), "se-out-"));
+    const deb = await script(
+      "package",
+      "--package-dir",
+      pkg,
+      "--spoolease-resources",
+      seResources,
+      "--tag",
+      "2.9.1.70-SpoolEase.2",
+      "--out",
+      out,
+    );
+
+    expect(await debFile(deb, "./opt/spoolease-bambu-studio/resources/web/unavailable.html")).toBe(
+      "<p>unavailable</p>",
+    );
+    const { stdout: listing } = await run("dpkg-deb", ["-c", deb]);
+    expect(listing).toContain("./opt/spoolease-bambu-studio/resources/images/BambuStudio.svg");
+  });
+
   it("refuses a package dir that has no built binary", async () => {
     const empty = await mkdtemp(join(tmpdir(), "se-empty-"));
     await expect(
