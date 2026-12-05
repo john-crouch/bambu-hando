@@ -48,7 +48,8 @@ async function fakeBuild(): Promise<string> {
     '#!/bin/bash\nexec "$(dirname "$0")/bin/bambu-studio" "$@"\n',
   );
   await chmod(join(pkg, "bin", "bambu-studio"), 0o755);
-  await chmod(join(pkg, "bambu-studio"), 0o755);
+  // Upstream's BuildLinuxImage.sh only runs `chmod ug+x` on its launcher.
+  await chmod(join(pkg, "bambu-studio"), 0o754);
   await writeFile(join(pkg, "resources", "images", "BambuStudio.svg"), "<svg/>");
   await writeFile(join(pkg, "resources", "images", "BambuStudio_128px.png"), "png");
   return pkg;
@@ -107,6 +108,11 @@ describe.runIf(linuxWithDpkg)("package", () => {
 
     const { stdout: listing } = await run("dpkg-deb", ["-c", deb]);
     expect(listing).toContain("./opt/spoolease-bambu-studio/bin/bambu-studio");
+    expect(listing).toMatch(
+      /^-rwxr-xr-x root\/root .* \.\/opt\/spoolease-bambu-studio\/bambu-studio$/m,
+    );
+    const unreadable = listing.split("\n").filter((line) => line !== "" && line[7] !== "r");
+    expect(unreadable).toEqual([]);
     expect(listing).toContain("./opt/spoolease-bambu-studio/resources/images/BambuStudio.svg");
     expect(listing).toContain(
       "./usr/bin/spoolease-bambu-studio -> /opt/spoolease-bambu-studio/bambu-studio",

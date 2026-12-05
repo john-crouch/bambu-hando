@@ -113,6 +113,11 @@ package_deb() {
     cp "$images/BambuStudio_128px.png" "$stage/usr/share/icons/hicolor/128x128/apps/${PKG_NAME}.png"
   desktop_entry >"$stage/usr/share/applications/${PKG_NAME}.desktop"
 
+  # Everything is root's once installed: give everyone read, and execute wherever the owner has it
+  # (upstream's launcher is only `chmod ug+x`, and mktemp's folder is 0700).
+  chmod -R u+rwX,go+rX,go-w "$stage"
+  find "$stage" -type f -perm -u+x -exec chmod go+x {} +
+
   depends="$(shlib_depends "$stage")"
   {
     echo "Package: ${PKG_NAME}"
