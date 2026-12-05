@@ -19,10 +19,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     rename: vi.fn(actual.rename),
     link: vi.fn(actual.link),
     stat: vi.fn(actual.stat),
+    open: vi.fn(actual.open),
   };
 });
 
-const { link, rename, stat } = await import("node:fs/promises");
+const { link, open, rename, stat } = await import("node:fs/promises");
 
 /** link failing as it does where the filesystem has no hard links. */
 function noHardLinks(code: string): void {
@@ -131,6 +132,20 @@ describe("a filesystem without hard links", () => {
       expect(await readdir(dir)).toEqual([]);
     },
   );
+
+  it("removes the lock it made when writing its pid fails", async () => {
+    noHardLinks("EPERM");
+    vi.mocked(open).mockImplementationOnce(async (target, flags, mode) => {
+      const file = await real.open(target, flags, mode);
+      file.writeFile = async () => {
+        throw Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
+      };
+      return file;
+    });
+    await expect(withSyncLock(async () => "never", path)).rejects.toThrow(/ENOSPC/);
+    await expect(readFile(path, "utf-8")).rejects.toThrow(/ENOENT/);
+    vi.mocked(open).mockImplementation(real.open);
+  });
 
   it("still refuses while a live run holds it", async () => {
     noHardLinks("EPERM");

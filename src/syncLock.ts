@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { link, mkdir, open, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { configDir, tildePath } from "./paths.js";
 
@@ -31,10 +32,11 @@ export class SyncLockedError extends Error {
 }
 
 /**
- * How long an empty lock counts as held. Where the filesystem has no hard links, a lock is created empty and then
- * written (placeExclusively); one still empty after this was left by a run that died in between.
+ * How long an empty lock is watched before it's judged. Where the filesystem has no hard links, a lock is created empty
+ * and then written (placeExclusively): the same file still empty after this was left by a run that died in between.
+ * Judged by waiting, never by the file's mtime: those filesystems (FAT, SMB) keep coarse, shifted or server-set times.
  */
-const EMPTY_LOCK_GRACE_MS = 10_000;
+const EMPTY_LOCK_SETTLE_MS = 1_000;
 
 /**
  * Runs in this process taking or holding the lock. A lock naming this process while no other run here takes or holds
@@ -70,8 +72,8 @@ const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EXDEV", "ENOSYS"]);
 /**
  * Puts `text` (the content of the file at `from`) at `path` unless a file is there already (EEXIST): a hard link of
  * `from`, so the file never exists without its text, or, where the filesystem has no hard links, a file created
- * exclusively and then written. That leaves a moment when it's empty: another run reading it then refuses, since an
- * empty lock younger than EMPTY_LOCK_GRACE_MS counts as held.
+ * exclusively and then written. That leaves a moment when it's empty: another run reading it then waits
+ * EMPTY_LOCK_SETTLE_MS and reads it again. A failed write removes the file, so no empty lock is left behind.
  */
 async function placeExclusively(from: string, path: string, text: string): Promise<void> {
   try {
@@ -83,9 +85,12 @@ async function placeExclusively(from: string, path: string, text: string): Promi
   const file = await open(path, "wx", 0o600);
   try {
     await file.writeFile(text, "utf-8");
-  } finally {
-    await file.close();
+  } catch (err) {
+    await file.close().catch(ignore);
+    await unlink(path).catch(ignore);
+    throw err;
   }
+  await file.close();
 }
 
 /** A lock file as read: its text, and which file it was (device and inode). */
@@ -93,8 +98,6 @@ interface LockFile {
   text: string;
   dev: number;
   ino: number;
-  /** When it was last written (ms since the epoch). */
-  mtimeMs: number;
 }
 
 const sameFile = (a: { dev: number; ino: number }, b: { dev: number; ino: number }): boolean =>
@@ -110,8 +113,8 @@ async function readLock(path: string): Promise<LockFile | null> {
     throw err;
   }
   try {
-    const { dev, ino, mtimeMs } = await file.stat();
-    return { text: await file.readFile("utf-8"), dev, ino, mtimeMs };
+    const { dev, ino } = await file.stat();
+    return { text: await file.readFile("utf-8"), dev, ino };
   } finally {
     await file.close();
   }
@@ -187,11 +190,16 @@ async function acquire(path: string): Promise<void> {
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       }
-      const seen = await readLock(path);
+      let seen = await readLock(path);
       if (seen === null) continue;
-      // A run making it where there are no hard links: the pid comes right after.
-      if (seen.text.trim() === "" && Date.now() - seen.mtimeMs < EMPTY_LOCK_GRACE_MS)
-        throw new SyncLockedError(null, path, true);
+      if (seen.text.trim() === "") {
+        // A run making it where there are no hard links writes its pid right after: look again a moment later.
+        await delay(EMPTY_LOCK_SETTLE_MS);
+        const again = await readLock(path);
+        if (again === null) continue;
+        if (!sameFile(again, seen)) throw new SyncLockedError(null, path, true);
+        seen = again;
+      }
       const holder = holderOf(seen.text);
       const leftover = holder === process.pid && inProcess === 1;
       if (holder !== null && !leftover && isAlive(holder)) throw new SyncLockedError(holder, path);
