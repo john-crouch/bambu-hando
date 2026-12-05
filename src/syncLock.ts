@@ -2,7 +2,7 @@
 // ABOUTME: A file in the config folder holding the holder's pid: made exclusively, taken over when that process is gone.
 
 import { randomUUID } from "node:crypto";
-import { link, mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, open, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 import { configDir, tildePath } from "./paths.js";
@@ -53,6 +53,31 @@ function isAlive(pid: number): boolean {
 const missing = (err: unknown) => (err as NodeJS.ErrnoException).code === "ENOENT";
 const ignore = () => {};
 
+/** What link() fails with where the filesystem has no hard links. */
+const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EXDEV", "ENOSYS"]);
+
+/**
+ * Puts `text` (the content of the file at `from`) at `path` unless a file is there already (EEXIST): a hard link of
+ * `from`, so the file never exists without its text, or, where the filesystem has no hard links, a file created
+ * exclusively and then written. That leaves a moment when it's empty, which another run would read as naming no
+ * process; its rename-and-verify takeover then finds the text changed and backs off, unless it reads the moved file
+ * before the write lands.
+ */
+async function placeExclusively(from: string, path: string, text: string): Promise<void> {
+  try {
+    await link(from, path);
+    return;
+  } catch (err) {
+    if (!NO_HARD_LINKS.has((err as NodeJS.ErrnoException).code ?? "")) throw err;
+  }
+  const file = await open(path, "wx", 0o600);
+  try {
+    await file.writeFile(text, "utf-8");
+  } finally {
+    await file.close();
+  }
+}
+
 /** The lock file's text; null when there's none. */
 async function readText(path: string): Promise<string | null> {
   try {
@@ -95,7 +120,7 @@ async function takeOver(path: string, seen: string): Promise<boolean> {
     const moved = await readFile(aside, "utf-8");
     if (moved === seen) return true;
     // EEXIST: yet another run holds it by now. Either way, this one leaves it be.
-    await link(aside, path).catch(ignore);
+    await placeExclusively(aside, path, moved).catch(ignore);
     throw new SyncLockedError(holderOf(moved), path);
   } finally {
     await unlink(aside).catch(ignore);
@@ -104,16 +129,18 @@ async function takeOver(path: string, seen: string): Promise<boolean> {
 
 /**
  * Makes the lock file holding this process's pid, or throws SyncLockedError while a live process holds it. The pid is
- * written to a file of its own first and hard-linked into place, so the lock never exists without its pid.
+ * written to a file of its own first and hard-linked into place, so the lock never exists without its pid (where the
+ * filesystem has no hard links, it's created exclusively instead: see placeExclusively).
  */
 async function acquire(path: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const mine = ownFile(path, "tmp");
-  await writeFile(mine, `${process.pid}\n`, { encoding: "utf-8", mode: 0o600 });
+  const text = `${process.pid}\n`;
+  await writeFile(mine, text, { encoding: "utf-8", mode: 0o600 });
   try {
     for (let attempt = 0; attempt < ATTEMPTS; attempt += 1) {
       try {
-        await link(mine, path);
+        await placeExclusively(mine, path, text);
         return;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
