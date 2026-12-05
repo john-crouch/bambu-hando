@@ -169,5 +169,12 @@ describe.each([
     const findEdits = new Map([["PT000001", new Map([["filament_notes", { every: "Find's" }]])]]);
     expect(screen({ ...planned, planEdits: findEdits, preset: null }, c).join("\n")).toContain("✎");
     expect(screen({ ...planned, planEdits: findEdits }, c).join("\n")).not.toContain("✎");
+    // The plan's rows say what the card says: the preset is kept, overwrite on in Settings or not.
+    const rowsText = screen(planned, c).join("\n");
+    fits(screen(planned, c), c);
+    expect(rowsText).not.toContain("Settings replaces");
+    expect(rowsText).not.toMatch(/↻ replace|\d+ replace/);
+    const words = rowsText.replace(/[│╭╮╰╯─▌]/g, " ").replace(/\s+/g, " ");
+    expect(words).toContain("a spool from a preset never replaces it");
   });
 });

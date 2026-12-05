@@ -314,9 +314,10 @@ export function planFooterLines(model: AddModel, ctx: Ctx, width: number): Segme
     for (const note of planNotes(
       review.profiles,
       review.plans,
-      ctx.values.overwritePresets,
+      laneValues(model, ctx.values).overwritePresets,
       laneEdits(model),
       model.preset ? new Map() : model.planChanges,
+      model.preset !== null,
     ))
       lines.push(...noteLines(note.text, NOTE_COLORS[note.tone], width));
   }
@@ -339,7 +340,8 @@ export function PlanView({ model, ctx }: { model: AddModel; ctx: Ctx }) {
     plans,
     run?.progress ?? [],
     run?.stage ?? null,
-    ctx.values.overwritePresets,
+    // A preset's lane keeps its presets whatever Settings says: its rows say so, as its card does.
+    laneValues(model, ctx.values).overwritePresets,
   ).map((row) => (!run && laneEdits(model).has(row.code) ? { ...row, edited: true } : row));
   const card = cardHeight(model, area.width);
   const footer = planFooterLines(model, ctx, area.width).slice(
