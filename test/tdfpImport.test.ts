@@ -14,6 +14,7 @@ import {
   type TdfpSpool,
 } from "../src/filamentProfiles.js";
 import type { SpoolEaseConnection, SpoolRecord } from "../src/spoolease.js";
+import { NO_FINGERPRINT } from "../src/spoolLinks.js";
 import { applyImport, hasCalibration, importProfile, prepareImport } from "../src/tdfpImport.js";
 import { baseFilamentDir, installBambuStudio, X1C_04, X1C_06 } from "./bambuStudioSetup.js";
 import {
@@ -216,7 +217,14 @@ describe("prepareImport", () => {
         tdSpool({ shortCode: "BAMBU", brand: "Bambu Lab" }),
       ],
       links: [
-        { spoolease: "9", tdfp: "LINKED", agreed: null, tag: null, linkedAt: NOW.toISOString() },
+        {
+          spoolease: "9",
+          tdfp: "LINKED",
+          agreed: null,
+          tag: null,
+          linkedAt: NOW.toISOString(),
+          fingerprint: NO_FINGERPRINT,
+        },
       ],
       spoolease: [seSpool()],
     });
@@ -371,9 +379,35 @@ describe("applyImport", () => {
       ["izDGMo7fU", "1", null],
       ["TWIN", "2", null],
     ]);
+    // SpoolEase hasn't weighed them, and its added_time isn't read back: the next sync fills both.
+    const imported = {
+      slicerFilament: "Pf06dde9",
+      addedTime: null,
+      filamentId: 10512,
+      spooleaseGrams: null,
+      tdfpGrams: 740,
+    };
     expect(result.links).toEqual([
-      { spoolease: "1", tdfp: "izDGMo7fU", agreed: null, tag: null, linkedAt: NOW.toISOString() },
-      { spoolease: "2", tdfp: "TWIN", agreed: null, tag: null, linkedAt: NOW.toISOString() },
+      {
+        spoolease: "1",
+        tdfp: "izDGMo7fU",
+        agreed: null,
+        tag: null,
+        linkedAt: NOW.toISOString(),
+        fingerprint: imported,
+      },
+      {
+        spoolease: "2",
+        tdfp: "TWIN",
+        agreed: null,
+        tag: null,
+        linkedAt: NOW.toISOString(),
+        fingerprint: imported,
+      },
+    ]);
+    // One custom filament for both spools: one filament link.
+    expect(result.filaments).toEqual([
+      { code: "Pf06dde9", filamentId: 10512, how: "imported", at: NOW.toISOString() },
     ]);
     // Both IDs in one bulk update.
     expect(tdfp.requests.filter((r) => r.method === "PATCH").map((r) => r.body)).toEqual([
@@ -383,6 +417,20 @@ describe("applyImport", () => {
       ],
     ]);
     expect(result.calls).toBe(1);
+  });
+
+  it("records no filament for a spool whose filament_id is missing (read as 0)", async () => {
+    const first = tdfp.spools[0];
+    if (first) first.filament_id = 0;
+    const plan = await prepared(["izDGMo7fU"]);
+    const result = await applyImport(plan, {
+      sync: { presetFolder: "default", printers: [X1C_04], dryRun: false },
+      connection,
+      tdfp: api,
+      now: NOW,
+    });
+    expect(result.links).toMatchObject([{ tdfp: "izDGMo7fU", fingerprint: { filamentId: null } }]);
+    expect(result.filaments).toEqual([]);
   });
 
   it("links without writing over an external ID another app keeps", async () => {
@@ -419,6 +467,7 @@ describe("applyImport", () => {
       error: expect.stringMatching(/no spool ID/),
     });
     expect(result.links).toEqual([]);
+    expect(result.filaments).toEqual([]);
     expect(tdfp.requests.filter((r) => r.method === "PATCH")).toEqual([]);
   });
 
@@ -436,6 +485,7 @@ describe("applyImport", () => {
     expect(tdfp.requests).toHaveLength(before);
     expect(result.outcomes).toMatchObject([{ code: "izDGMo7fU", spoolId: null, error: null }]);
     expect(result.links).toEqual([]);
+    expect(result.filaments).toEqual([]);
   });
 
   it("adds no spool when the CSV row couldn't be written, since spools need it", async () => {
@@ -450,5 +500,6 @@ describe("applyImport", () => {
     expect(se.spools).toHaveLength(0);
     expect(result.outcomes[0]?.error).toMatch(/custom filament/i);
     expect(result.links).toEqual([]);
+    expect(result.filaments).toEqual([]);
   });
 });

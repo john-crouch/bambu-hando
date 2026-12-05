@@ -16,7 +16,7 @@ import {
 } from "./filamentProfilesConnect.js";
 import { tildePath } from "./paths.js";
 import { holdsSecret, InvalidSecretError, KEY_ARGUMENT_ERROR } from "./secrets.js";
-import { SpoolEaseClient, type SpoolRecord } from "./spoolease.js";
+import { SpoolEaseClient, type SpoolEaseConnection, type SpoolRecord } from "./spoolease.js";
 import {
   type ConsoleSettings,
   consoleSettings,
@@ -24,8 +24,15 @@ import {
   spooleaseConnectionFrom,
 } from "./spooleaseConfig.js";
 import { remainingGrams } from "./spoolInventory.js";
-import { linksPath, loadLinks, saveLinks } from "./spoolLinks.js";
 import {
+  linksPath,
+  loadBook,
+  NewerLinkBookError,
+  recordFilamentLinks,
+  saveBook,
+} from "./spoolLinks.js";
+import {
+  type AppliedSync,
   applySync,
   planSync,
   type SyncChoices,
@@ -35,6 +42,7 @@ import {
   type WeightVerdict,
 } from "./spoolSync.js";
 import { checkKey, KeyCheckError } from "./sync.js";
+import { SyncLockedError, withSyncLock } from "./syncLock.js";
 
 export interface SyncIo {
   stdout: (text: string) => void;
@@ -251,16 +259,20 @@ function reportSetAside(setAside: string | null, io: SyncIo): void {
   if (setAside) io.stderr(`The unreadable spool link file was kept as ${tildePath(setAside)}.\n`);
 }
 
-async function run(argv: string[], io: SyncIo): Promise<number> {
-  // Before parsing: parseArgs quotes an unknown option, and a key typed there would be printed back.
-  if (argv.some(holdsSecret)) throw new SyncUsageError(KEY_ARGUMENT_ERROR);
-  const { values, positionals } = parseArgs({
+const parse = (argv: string[]) =>
+  parseArgs({
     args: argv,
     options: OPTIONS,
     allowPositionals: true,
     allowNegative: true,
     strict: true,
   });
+type SyncValues = ReturnType<typeof parse>["values"];
+
+async function run(argv: string[], io: SyncIo): Promise<number> {
+  // Before parsing: parseArgs quotes an unknown option, and a key typed there would be printed back.
+  if (argv.some(holdsSecret)) throw new SyncUsageError(KEY_ARGUMENT_ERROR);
+  const { values, positionals } = parse(argv);
   if (values.help) {
     io.stdout(SYNC_USAGE);
     return 0;
@@ -295,16 +307,33 @@ async function run(argv: string[], io: SyncIo): Promise<number> {
   } catch (err) {
     throw err instanceof MissingKeyError ? new SyncUsageError(err.message) : err;
   }
+  return withSyncLock(() => planAndApply(io, values, choices, api, connection));
+}
+
+/** Reads both sides and the links, plans, asks and applies: under the sync lock, so no other run changes them meanwhile. */
+async function planAndApply(
+  io: SyncIo,
+  values: SyncValues,
+  choices: SyncChoices,
+  api: FilamentProfilesConnection,
+  connection: SpoolEaseConnection,
+): Promise<number> {
   const spoolease = new SpoolEaseClient(connection);
   await checkKey(spoolease);
   const seSpools = await spoolease.listSpools();
   const listed = await mySpools(api.client, { account: api.account, refresh: values.refresh });
-  const { links, warning, linkedElsewhere } = await loadLinks(
+  const { book, warning, linkedElsewhere } = await loadBook(
     linksPath(),
     api.account,
     connection.host,
   );
   if (warning) io.stderr(`${warning}\n`);
+  // The links as applied, and each filament they show a CSV code is, kept beside the ones the book has.
+  const saveApplied = (applied: AppliedSync) =>
+    saveBook(linksPath(), api.account, connection.host, {
+      links: applied.links,
+      filaments: recordFilamentLinks(book.filaments, applied.filaments),
+    });
 
   const catalog = FilamentCatalog.open();
   let plan: SyncPlan;
@@ -312,7 +341,7 @@ async function run(argv: string[], io: SyncIo): Promise<number> {
     plan = planSync({
       spoolease: seSpools,
       tdfp: listed.spools,
-      links,
+      links: book.links,
       choices,
       filamentsFor: (spool) =>
         catalog.search({ words: `${spool.brand} ${spool.material}` }, CATALOG_LOOKUP),
@@ -335,15 +364,7 @@ async function run(argv: string[], io: SyncIo): Promise<number> {
 
   if (plan.changes === 0) {
     if (!values["dry-run"])
-      reportSetAside(
-        await saveLinks(
-          linksPath(),
-          api.account,
-          connection.host,
-          (await applySync(plan, api.client)).links,
-        ),
-        io,
-      );
+      reportSetAside(await saveApplied(await applySync(plan, api.client)), io);
     io.stdout("Nothing to change.\n");
     return 0;
   }
@@ -381,7 +402,7 @@ async function run(argv: string[], io: SyncIo): Promise<number> {
             : "";
     failures.push(labelled("Failed", `${what}: ${outcome.error}`));
   });
-  reportSetAside(await saveLinks(linksPath(), api.account, connection.host, applied.links), io);
+  reportSetAside(await saveApplied(applied), io);
   if (applied.outcomes.some((outcome) => outcome.ok || outcome.created)) await forgetSpools();
 
   const calls = applied.calls;
@@ -411,10 +432,13 @@ export async function spoolSyncCommand(argv: string[], io: SyncIo): Promise<numb
       return 2;
     }
     io.stderr(`bambu-hando: error: ${errorMessage(err)}\n`);
-    const keyOrQuota =
+    // Setup: a choice that doesn't fit, another run or a newer link file in the way, the 3DFP key or quota.
+    const setupError =
       err instanceof SyncPlanError ||
+      err instanceof SyncLockedError ||
+      err instanceof NewerLinkBookError ||
       err instanceof QuotaError ||
       (err instanceof FilamentProfilesError && (err.status === 401 || err.status === 402));
-    return keyOrQuota ? 2 : 1;
+    return setupError ? 2 : 1;
   }
 }

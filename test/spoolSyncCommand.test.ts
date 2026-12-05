@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { main } from "../src/cli.js";
+import { accountId } from "../src/filamentProfilesCache.js";
 import { configDir } from "../src/paths.js";
 import { removeSecret, SECRETS, storeSecret } from "../src/secrets.js";
 import { rememberConsole } from "../src/tuiSettings.js";
@@ -118,7 +119,8 @@ describe("bambu-hando 3dfp sync", () => {
   const writes = () =>
     tdfp.requests.filter((r) => r.method !== "GET").map((r) => [r.method, r.path, r.body]);
   const linkFile = () => join(configDir(process.platform, home, {}), "3dfp-links.json");
-  const savedLinks = async () => JSON.parse(await readFile(linkFile(), "utf-8")).books[0].links;
+  const savedBook = async () => JSON.parse(await readFile(linkFile(), "utf-8")).books[0];
+  const savedLinks = async () => (await savedBook()).links;
 
   it("shows the plan on a dry run and changes nothing", async () => {
     const { code, stdout, stderr } = await sync("--dry-run");
@@ -156,6 +158,7 @@ describe("bambu-hando 3dfp sync", () => {
   });
 
   it("links, pushes the weight and tag in one call, and keeps the link privately", async () => {
+    spoolease.spools = [seSpool({ added_time: "1731600000" })];
     answer = true;
     const { code, stdout } = await sync();
     expect(code).toBe(0);
@@ -183,7 +186,17 @@ describe("bambu-hando 3dfp sync", () => {
         agreed: { spoolease: 564, tdfp: 564 },
         tag: "04A1B2C3D4E5F6",
         linkedAt: "2026-11-15T13:00:00.000Z",
+        fingerprint: {
+          slicerFilament: "P4840583",
+          addedTime: 1_731_600_000,
+          filamentId: 101,
+          spooleaseGrams: 564,
+          tdfpGrams: 564,
+        },
       },
+    ]);
+    expect((await savedBook()).filaments).toEqual([
+      { code: "P4840583", filamentId: 101, how: "linked", at: "2026-11-15T13:00:00.000Z" },
     ]);
     expect((await stat(linkFile())).mode & 0o777).toBe(0o600);
 
@@ -208,6 +221,84 @@ describe("bambu-hando 3dfp sync", () => {
       /The unreadable spool link file was kept as .*3dfp-links\.json\.damaged-/,
     );
     expect(await savedLinks()).toHaveLength(1);
+  });
+
+  it("upgrades a version 1 book in place when nothing changes, filling its fingerprints and filament links", async () => {
+    tdfp.spools = [serverSpool({ remaining_grams: 564, external_id: "spoolease:1" })];
+    await mkdir(dirname(linkFile()), { recursive: true });
+    const v1Link = {
+      spoolease: "1",
+      tdfp: "ABC123",
+      agreed: { spoolease: 564, tdfp: 564 },
+      tag: "04A1B2C3D4E5F6",
+      linkedAt: "2026-11-01T10:00:00.000Z",
+    };
+    const other = { account: "someone-else", console: "elsewhere", links: [v1Link] };
+    const account = accountId(TEST_API_KEY);
+    const ours = { account, console: "127.0.0.1", links: [v1Link] };
+    await writeFile(linkFile(), JSON.stringify({ version: 1, books: [other, ours] }), "utf-8");
+
+    const { stdout } = await sync();
+    expect(stdout).toMatch(/\nNothing to change\.\n$/);
+    expect(writes()).toEqual([]);
+    const saved = JSON.parse(await readFile(linkFile(), "utf-8"));
+    expect(saved.version).toBe(2);
+    expect(saved.books[0]).toMatchObject({ account: "someone-else", links: [v1Link] });
+    expect(saved.books[1]).toMatchObject({
+      account,
+      links: [
+        {
+          ...v1Link,
+          fingerprint: {
+            slicerFilament: "P4840583",
+            addedTime: null,
+            filamentId: 101,
+            spooleaseGrams: 564,
+            tdfpGrams: 564,
+          },
+        },
+      ],
+      filaments: [{ code: "P4840583", filamentId: 101, how: "linked" }],
+    });
+  });
+
+  it("refuses with exit 2 a link file a newer bambu-hando wrote, planning and writing nothing", async () => {
+    await mkdir(dirname(linkFile()), { recursive: true });
+    const newer = JSON.stringify({ version: 3, books: [] });
+    await writeFile(linkFile(), newer, "utf-8");
+    const { code, stdout, stderr } = await sync("--yes");
+    expect({ code, stdout }).toEqual({ code: 2, stdout: "" });
+    expect(stderr).toBe(
+      "bambu-hando: error: the spool link file ~/.config/bambu-hando/3dfp-links.json was made by a newer bambu-hando (version 3): update bambu-hando to use it\n",
+    );
+    expect(writes()).toEqual([]);
+    expect(await readFile(linkFile(), "utf-8")).toBe(newer);
+  });
+
+  it("refuses with exit 2 while another sync holds the lock, reading and writing nothing", async () => {
+    const lock = join(configDir(process.platform, home, {}), "3dfp-sync.lock");
+    await mkdir(dirname(lock), { recursive: true });
+    // The parent process is alive: it stands for another run holding the lock.
+    await writeFile(lock, `${process.ppid}\n`, "utf-8");
+    const before = tdfp.requests.length;
+    const { code, stdout, stderr } = await sync("--yes");
+    expect({ code, stdout }).toEqual({ code: 2, stdout: "" });
+    expect(stderr).toBe(
+      `bambu-hando: error: another bambu-hando sync or import is running (pid ${process.ppid}): try again once it's done (if no bambu-hando is running, delete ~/.config/bambu-hando/3dfp-sync.lock)\n`,
+    );
+    expect(tdfp.requests.length).toBe(before);
+    expect(spoolease.requests.filter((r) => r.path === "/api/spools")).toEqual([]);
+    await expect(stat(linkFile())).rejects.toThrow();
+    expect(await readFile(lock, "utf-8")).toBe(`${process.ppid}\n`);
+  });
+
+  it("releases the lock when it's done, and when it fails", async () => {
+    const lock = join(configDir(process.platform, home, {}), "3dfp-sync.lock");
+    expect((await sync("--yes")).code).toBe(0);
+    await expect(stat(lock)).rejects.toThrow();
+    tdfp.quota.remaining = 0;
+    expect((await sync("--yes", "--refresh")).code).toBe(2);
+    await expect(stat(lock)).rejects.toThrow();
   });
 
   it("applies without asking with --yes", async () => {
@@ -313,6 +404,9 @@ describe("bambu-hando 3dfp sync", () => {
     ]);
     expect(await savedLinks()).toMatchObject([
       { spoolease: "1", tdfp: "NEW001", tag: "04A1B2C3D4E5F6" },
+    ]);
+    expect((await savedBook()).filaments).toEqual([
+      { code: "P4840583", filamentId: 101, how: "added", at: "2026-11-15T13:00:00.000Z" },
     ]);
   });
 

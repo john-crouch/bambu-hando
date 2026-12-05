@@ -1,13 +1,24 @@
 // ABOUTME: Tests for the local file linking SpoolEase spools to 3DFilamentProfiles spools.
 // ABOUTME: One book of links per 3DFP account and SpoolEase console; others in the file are kept untouched.
 
-import { chmod, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdtemp, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { loadLinks, type SpoolLink, saveLinks } from "../src/spoolLinks.js";
+import {
+  type FilamentLink,
+  type LinkBook,
+  loadBook,
+  loadLinks,
+  NewerLinkBookError,
+  NO_FINGERPRINT,
+  recordFilamentLinks,
+  type SpoolLink,
+  saveBook,
+  saveLinks,
+} from "../src/spoolLinks.js";
 
 const link = (overrides: Partial<SpoolLink> = {}): SpoolLink => ({
   spoolease: "1",
@@ -15,6 +26,7 @@ const link = (overrides: Partial<SpoolLink> = {}): SpoolLink => ({
   agreed: { spoolease: 564, tdfp: 564 },
   tag: "04A1B2C3D4E5F6",
   linkedAt: "2026-11-15T13:00:00.000Z",
+  fingerprint: NO_FINGERPRINT,
   ...overrides,
 });
 
@@ -103,7 +115,15 @@ describe("spool links", () => {
     expect(kept).not.toBeNull();
     await chmod(kept ?? "", 0o600);
     expect(JSON.parse(await readFile(kept ?? "", "utf-8")).books).toEqual([
-      { account: "acct2", console: "console-a", links: [link()] },
+      {
+        account: "acct2",
+        console: "console-a",
+        links: [link()],
+        filaments: [],
+        brandAliases: [],
+        answers: [],
+        locations: [],
+      },
     ]);
   });
 
@@ -124,5 +144,302 @@ describe("spool links", () => {
       link(),
       link({ spoolease: "2", agreed: null }),
     ]);
+  });
+});
+
+const FIXTURES = join(import.meta.dirname, "fixtures");
+
+const filamentLink = (overrides: Partial<FilamentLink> = {}): FilamentLink => ({
+  code: "P4840583",
+  filamentId: 101,
+  how: "linked",
+  at: "2026-11-15T13:00:00.000Z",
+  ...overrides,
+});
+
+/** A book using every part of version 2. */
+const fullBook = (): LinkBook => ({
+  links: [
+    link({
+      fingerprint: {
+        slicerFilament: "P4840583",
+        addedTime: 1_731_600_000,
+        filamentId: 101,
+        spooleaseGrams: 564,
+        tdfpGrams: 564,
+      },
+    }),
+    link({ spoolease: "2", tdfp: "DEF456", agreed: null, tag: null }),
+  ],
+  filaments: [
+    filamentLink(),
+    filamentLink({ code: "P1234567", how: "imported" }),
+    filamentLink({ code: "GFA00", filamentId: 7, how: "added" }),
+  ],
+  brandAliases: [{ from: "overture3d", to: "overture" }],
+  answers: [
+    { kind: "distinct", key: "3=P9999999", at: "2026-11-20T10:00:00.000Z" },
+    { kind: "local-only", key: "P9999999", at: "2026-11-20T10:00:00.000Z" },
+    { kind: "duplicate", key: "4=5", at: "2026-11-20T10:00:00.000Z" },
+    { kind: "deleted-on-3dfp", key: "XYZ789", at: "2026-11-20T10:00:00.000Z" },
+    { kind: "used-up", key: "6", at: "2026-11-20T10:00:00.000Z" },
+    { kind: "keep", key: "8", at: "2026-11-20T10:00:00.000Z" },
+  ],
+  locations: [{ spoolease: "Shelf A", tdfp: "Rack 1" }],
+});
+
+describe("link book version 2", () => {
+  let path: string;
+
+  beforeEach(async () => {
+    path = join(await mkdtemp(join(tmpdir(), "bh-links-")), "3dfp-links.json");
+  });
+
+  it("migrates a version 1 book with every link, weight and tag kept", async () => {
+    await copyFile(join(FIXTURES, "links-v1.json"), path);
+    const a = await loadBook(path, "acct1", "console-a");
+    expect(a.warning).toBeNull();
+    expect(a.book).toEqual({
+      links: [
+        link(),
+        link({
+          spoolease: "2",
+          tdfp: "DEF456",
+          agreed: null,
+          tag: null,
+          linkedAt: "2026-11-16T09:30:00.000Z",
+        }),
+      ],
+      filaments: [],
+      brandAliases: [],
+      answers: [],
+      locations: [],
+    });
+    expect(a.linkedElsewhere).toEqual(new Set(["GHI789"]));
+    const b = await loadBook(path, "acct1", "console-b");
+    expect(b.book.links).toEqual([
+      link({
+        spoolease: "7",
+        tdfp: "GHI789",
+        agreed: { spoolease: 120, tdfp: 118 },
+        tag: "04FFFFFFFFFFFF",
+        linkedAt: "2026-11-20T08:00:00.000Z",
+      }),
+    ]);
+  });
+
+  it("writes version 2 on the next save, keeping the other version 1 books", async () => {
+    await copyFile(join(FIXTURES, "links-v1.json"), path);
+    const { book } = await loadBook(path, "acct1", "console-a");
+    expect(await saveBook(path, "acct1", "console-a", book)).toBeNull();
+    const saved = JSON.parse(await readFile(path, "utf-8"));
+    expect(saved.version).toBe(2);
+    expect((await loadBook(path, "acct1", "console-a")).book).toEqual(book);
+    expect((await loadBook(path, "acct1", "console-b")).book.links).toEqual([
+      link({
+        spoolease: "7",
+        tdfp: "GHI789",
+        agreed: { spoolease: 120, tdfp: 118 },
+        tag: "04FFFFFFFFFFFF",
+        linkedAt: "2026-11-20T08:00:00.000Z",
+      }),
+    ]);
+  });
+
+  it("round-trips a version 2 book exactly", async () => {
+    await saveBook(path, "acct1", "console-a", fullBook());
+    const first = await readFile(path, "utf-8");
+    const loaded = await loadBook(path, "acct1", "console-a");
+    expect(loaded.book).toEqual(fullBook());
+    await saveBook(path, "acct1", "console-a", loaded.book);
+    expect(await readFile(path, "utf-8")).toBe(first);
+  });
+
+  it("keeps the rest of the book when only the links are saved", async () => {
+    await saveBook(path, "acct1", "console-a", fullBook());
+    await saveLinks(path, "acct1", "console-a", [link()]);
+    expect((await loadBook(path, "acct1", "console-a")).book).toEqual({
+      ...fullBook(),
+      links: [link()],
+    });
+  });
+
+  it("starts a book it doesn't have empty", async () => {
+    expect((await loadBook(path, "acct1", "console-a")).book).toEqual({
+      links: [],
+      filaments: [],
+      brandAliases: [],
+      answers: [],
+      locations: [],
+    });
+  });
+
+  it("drops each damaged entry alone, keeping everything else", async () => {
+    const good = fullBook();
+    const book = {
+      account: "acct1",
+      console: "console-a",
+      links: [
+        ...good.links,
+        { spoolease: "9" },
+        link({
+          spoolease: "10",
+          fingerprint: {
+            slicerFilament: 5,
+            addedTime: "soon",
+            filamentId: 101,
+            spooleaseGrams: null,
+            tdfpGrams: Number.NaN,
+          } as never,
+        }),
+      ],
+      filaments: [
+        ...good.filaments,
+        { code: "P7777777", filamentId: "101", how: "linked", at: "x" },
+        { code: "", filamentId: 3, how: "linked", at: "x" },
+        { code: "P6666666", filamentId: 3, how: "guessed", at: "x" },
+        // One filament per code: a second entry for a code is damage.
+        filamentLink({ filamentId: 202 }),
+        null,
+      ],
+      brandAliases: [...good.brandAliases, { from: "sunlu" }, { from: "", to: "x" }, 3],
+      answers: [
+        ...good.answers,
+        { kind: "maybe", key: "1", at: "x" },
+        { kind: "keep", key: "", at: "x" },
+        { kind: "keep", at: "x" },
+      ],
+      locations: [...good.locations, { spoolease: "Shelf B", tdfp: 4 }, "Shelf C"],
+    };
+    await writeFile(path, JSON.stringify({ version: 2, books: [book] }), "utf-8");
+    const loaded = await loadBook(path, "acct1", "console-a");
+    expect(loaded.warning).toBeNull();
+    expect(loaded.book).toEqual({
+      ...good,
+      links: [
+        ...good.links,
+        link({
+          spoolease: "10",
+          fingerprint: { ...NO_FINGERPRINT, filamentId: 101 },
+        }),
+      ],
+    });
+  });
+
+  it("reads a part that isn't a list as empty", async () => {
+    const book = { account: "acct1", console: "console-a", links: [link()], filaments: {} };
+    await writeFile(path, JSON.stringify({ version: 2, books: [book] }), "utf-8");
+    expect((await loadBook(path, "acct1", "console-a")).book).toEqual({
+      links: [link()],
+      filaments: [],
+      brandAliases: [],
+      answers: [],
+      locations: [],
+    });
+  });
+
+  it("refuses a file from a newer bambu-hando, reading and writing nothing", async () => {
+    const newer = JSON.stringify({ version: 3, books: [] });
+    await writeFile(path, newer, "utf-8");
+    await expect(loadBook(path, "acct1", "console-a")).rejects.toThrow(NewerLinkBookError);
+    await expect(loadBook(path, "acct1", "console-a")).rejects.toThrow(
+      /^the spool link file .*3dfp-links\.json was made by a newer bambu-hando \(version 3\): update bambu-hando to use it$/,
+    );
+    await expect(saveBook(path, "acct1", "console-a", fullBook())).rejects.toThrow(
+      NewerLinkBookError,
+    );
+    await expect(saveLinks(path, "acct1", "console-a", [])).rejects.toThrow(NewerLinkBookError);
+    expect(await readFile(path, "utf-8")).toBe(newer);
+    expect(await readdir(dirname(path))).toEqual(["3dfp-links.json"]);
+  });
+
+  it("reads the first of two books for one account and console, and saving leaves one", async () => {
+    const book = (links: SpoolLink[]) => ({ account: "acct1", console: "console-a", links });
+    const elsewhere = { account: "acct1", console: "console-b", links: [link({ tdfp: "BBB" })] };
+    await writeFile(
+      path,
+      JSON.stringify({
+        version: 2,
+        books: [book([link()]), elsewhere, book([link({ spoolease: "2" })])],
+      }),
+      "utf-8",
+    );
+    expect((await loadBook(path, "acct1", "console-a")).book.links).toEqual([link()]);
+    await saveLinks(path, "acct1", "console-a", [link({ spoolease: "3" })]);
+    expect((await loadBook(path, "acct1", "console-a")).book.links).toEqual([
+      link({ spoolease: "3" }),
+    ]);
+    const saved = JSON.parse(await readFile(path, "utf-8")).books;
+    expect(saved.map((b: { console: string }) => b.console)).toEqual(["console-b", "console-a"]);
+  });
+
+  it("keeps a part given as undefined", async () => {
+    await saveBook(path, "acct1", "console-a", fullBook());
+    await saveBook(path, "acct1", "console-a", { links: undefined, filaments: [] });
+    expect((await loadBook(path, "acct1", "console-a")).book).toEqual({
+      ...fullBook(),
+      filaments: [],
+    });
+  });
+
+  it("drops a filament link to no filament, and reads a fingerprint's as unknown", async () => {
+    const book = {
+      account: "acct1",
+      console: "console-a",
+      links: [link({ fingerprint: { ...NO_FINGERPRINT, filamentId: 0 } })],
+      filaments: [
+        filamentLink({ filamentId: 0 }),
+        filamentLink({ code: "P2", filamentId: -4 }),
+        filamentLink({ code: "P3", filamentId: 1.5 }),
+        filamentLink({ code: "P4" }),
+      ],
+    };
+    await writeFile(path, JSON.stringify({ version: 2, books: [book] }), "utf-8");
+    const loaded = (await loadBook(path, "acct1", "console-a")).book;
+    expect(loaded.links).toEqual([link()]);
+    expect(loaded.filaments).toEqual([filamentLink({ code: "P4" })]);
+  });
+});
+
+describe("recordFilamentLinks", () => {
+  it("adds codes it doesn't know, in order", () => {
+    expect(
+      recordFilamentLinks(
+        [filamentLink()],
+        [filamentLink({ code: "P1234567", filamentId: 5, how: "added" })],
+      ),
+    ).toEqual([filamentLink(), filamentLink({ code: "P1234567", filamentId: 5, how: "added" })]);
+  });
+
+  it("keeps a code's filament link as it was first made", () => {
+    expect(
+      recordFilamentLinks(
+        [filamentLink()],
+        [filamentLink({ filamentId: 202, at: "2026-12-01T00:00:00.000Z" }), filamentLink()],
+      ),
+    ).toEqual([filamentLink()]);
+  });
+
+  it("lets several codes share a filament, one link per code", () => {
+    expect(
+      recordFilamentLinks(
+        [],
+        [
+          filamentLink(),
+          filamentLink({ code: "P1234567", how: "imported" }),
+          filamentLink({ filamentId: 202 }),
+        ],
+      ),
+    ).toEqual([filamentLink(), filamentLink({ code: "P1234567", how: "imported" })]);
+  });
+
+  it("skips an empty code", () => {
+    expect(recordFilamentLinks([], [filamentLink({ code: "" })])).toEqual([]);
+  });
+
+  it("skips a link to no filament, so a later real one isn't shut out", () => {
+    expect(
+      recordFilamentLinks([], [filamentLink({ filamentId: 0 }), filamentLink({ filamentId: 101 })]),
+    ).toEqual([filamentLink({ filamentId: 101 })]);
   });
 });

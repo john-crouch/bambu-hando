@@ -14,14 +14,17 @@ import {
 } from "./filamentProfilesConnect.js";
 import { tildePath } from "./paths.js";
 import { holdsSecret, InvalidSecretError, KEY_ARGUMENT_ERROR } from "./secrets.js";
+import type { SpoolEaseConnection } from "./spoolease.js";
 import {
   type ConsoleSettings,
   consoleSettings,
   SPOOLEASE_SETTINGS_HINT,
   spooleaseConnectionFrom,
 } from "./spooleaseConfig.js";
+import { NewerLinkBookError } from "./spoolLinks.js";
 import type { SyncIo } from "./spoolSyncCommand.js";
 import { KeyCheckError, SetupError } from "./sync.js";
+import { SyncLockedError, withSyncLock } from "./syncLock.js";
 import { applyImport } from "./tdfpImport.js";
 import {
   importSettingsText,
@@ -90,16 +93,30 @@ async function connection(values: Record<string, unknown>) {
   return found;
 }
 
-async function run(argv: string[], io: SyncIo): Promise<number> {
-  // Before parsing: parseArgs quotes an unknown option, and a key typed there would be printed back.
-  if (argv.some(holdsSecret)) throw new ImportUsageError(KEY_ARGUMENT_ERROR);
-  const { values, positionals } = parseArgs({
+const parse = (argv: string[]) =>
+  parseArgs({
     args: argv,
     options: OPTIONS,
     allowPositionals: true,
     allowNegative: true,
     strict: true,
   });
+type ImportValues = ReturnType<typeof parse>["values"];
+
+/** Where an import writes, settled before it takes the sync lock. */
+interface ImportTargets {
+  api: FilamentProfilesConnection;
+  target: SpoolEaseConnection;
+  /** The short codes asked for. */
+  positionals: string[];
+  presetFolder: string;
+  printers: string[];
+}
+
+async function run(argv: string[], io: SyncIo): Promise<number> {
+  // Before parsing: parseArgs quotes an unknown option, and a key typed there would be printed back.
+  if (argv.some(holdsSecret)) throw new ImportUsageError(KEY_ARGUMENT_ERROR);
+  const { values, positionals } = parse(argv);
   if (values.help) {
     io.stdout(IMPORT_USAGE);
     return 0;
@@ -121,7 +138,17 @@ async function run(argv: string[], io: SyncIo): Promise<number> {
   const printers =
     values["printer-preset"] ??
     (remembered.printers.length ? remembered.printers : [defaults.printer]);
+  return withSyncLock(() =>
+    importSpools(io, values, { api, target, positionals, presetFolder, printers }),
+  );
+}
 
+/** Reads both sides and the links, prepares, asks and imports: under the sync lock, so no other run changes them meanwhile. */
+async function importSpools(
+  io: SyncIo,
+  values: ImportValues,
+  { api, target, positionals, presetFolder, printers }: ImportTargets,
+): Promise<number> {
   const basis = await readImportBasis(api, target, { refresh: values.refresh });
   if (basis.linkWarning) io.stderr(`${basis.linkWarning}\n`);
   const read = await prepareFromApi(api, basis, positionals);
@@ -213,10 +240,13 @@ export async function tdfpImportCommand(argv: string[], io: SyncIo): Promise<num
       return 2;
     }
     io.stderr(`bambu-hando: error: ${errorMessage(err)}\n`);
-    const keyOrQuota =
+    // Setup: the quota, another run or a newer link file in the way, missing system profiles, the 3DFP key.
+    const setupError =
       err instanceof QuotaError ||
+      err instanceof SyncLockedError ||
+      err instanceof NewerLinkBookError ||
       err instanceof SetupError ||
       (err instanceof FilamentProfilesError && (err.status === 401 || err.status === 402));
-    return keyOrQuota ? 2 : 1;
+    return setupError ? 2 : 1;
   }
 }
