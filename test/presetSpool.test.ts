@@ -1,14 +1,24 @@
 // ABOUTME: Tests creating a spool from a BambuStudio preset no spool uses: the check that lists such presets
 // ABOUTME: headless, and the preset's profile through runSync against the SpoolEase stand-in.
 
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
+import { SystemProfiles } from "../src/bambuProfiles.js";
+import { buildPreset, presetJson } from "../src/bambuStudio.js";
 import { main } from "../src/cli.js";
-import { installBambuStudio } from "./bambuStudioSetup.js";
+import type { FilamentProfile } from "../src/models.js";
+import { readPresetProfile } from "../src/presetProfile.js";
+import { runSync } from "../src/sync.js";
+import {
+  bambuConfigDir,
+  baseFilamentDir,
+  installBambuStudio,
+  X1C_04,
+  X1C_06,
+} from "./bambuStudioSetup.js";
 import { SOURCE_FIXTURE } from "./parity.js";
 import {
   type SpoolEaseServer,
@@ -87,5 +97,81 @@ describe("bambu-hando check", () => {
     expect(section).toMatchObject({ title: "BambuStudio presets without a spool", problem: false });
     expect(section.items.length).toBeGreaterThan(0);
     expect(report.summary).toEqual({ problems: 0, notes: section.items.length });
+  });
+});
+
+describe("a spool from a preset", () => {
+  const PROFILE: FilamentProfile = {
+    name: "Acme PLA Matte Red",
+    brand: "Acme",
+    material: "PLA",
+    colorName: "Matte Red",
+    colorRgba: "C0392BFF",
+    nozzleTempMin: 195,
+    nozzleTempMax: 225,
+    density: 1.26,
+    diameter: 1.75,
+    slicerFilamentCode: "PA000001",
+    filamentId: "PA000001",
+    labelWeight: 0,
+    coreWeight: 0,
+  };
+
+  /** The filament's presets for both printers, one tuned in BambuStudio afterwards. */
+  async function presets(): Promise<string[]> {
+    const system = await SystemProfiles.load(bambuConfigDir(home));
+    const dir = baseFilamentDir(home, "1234567890");
+    await mkdir(dir, { recursive: true });
+    const paths: string[] = [];
+    for (const printer of [X1C_04, X1C_06]) {
+      const template = system.template("PLA", printer);
+      if (!template) throw new Error("no template");
+      const preset = buildPreset(PROFILE, printer, template, system.version);
+      if (printer === X1C_04) {
+        preset.nozzle_temperature_range_low = ["205"];
+        preset.filament_notes = "tuned in BambuStudio";
+      }
+      const path = join(dir, `${String(preset.name)}.json`);
+      await writeFile(path, presetJson(preset));
+      paths.push(path);
+    }
+    return paths;
+  }
+
+  it("writes SpoolEase's row and one spool, and leaves every preset file as it was", async () => {
+    const paths = await presets();
+    const dir = baseFilamentDir(home, "1234567890");
+    const before = await Promise.all(paths.map((p) => readFile(p)));
+    const { profile } = await readPresetProfile(paths[0]!, "1234567890");
+
+    const { results } = await runSync({
+      profiles: [profile],
+      presetFolder: "1234567890",
+      printers: [X1C_04, X1C_06],
+      dryRun: false,
+      spoolease: { host: "127.0.0.1", port: server.port, securityKey: TEST_SECURITY_KEY },
+      createSpools: true,
+    });
+
+    expect(results).toEqual([
+      expect.objectContaining({
+        filamentId: "PA000001",
+        bambuStatus: "skipped",
+        spooleaseStatus: "written",
+        spoolId: expect.any(String),
+      }),
+    ]);
+    // The row's range is the kept preset's, tuned or not.
+    expect(server.customFilaments).toBe("PA000001,Acme PLA Matte Red,205,225,PLA");
+    expect(server.spools).toHaveLength(1);
+    expect(server.spools[0]).toMatchObject({
+      brand: "Acme",
+      material_type: "PLA",
+      color_name: "Matte Red",
+      slicer_filament: "PA000001",
+    });
+    const after = await Promise.all(paths.map((p) => readFile(p)));
+    expect(after).toEqual(before);
+    expect((await readdir(dir)).sort()).toEqual(paths.map((p) => p.slice(dir.length + 1)).sort());
   });
 });

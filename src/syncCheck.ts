@@ -40,7 +40,8 @@ export interface CheckSection {
 // SpoolEase takes a Bambu Lab spool's code from its tag, so those codes need no custom filament.
 const BAMBU_CODE = /^GF/;
 
-function splitPresetName(name: string): { name: string; printer: string } {
+/** A preset's name split into the filament's name and the printer after " @" ("" when there's none). */
+export function splitPresetName(name: string): { name: string; printer: string } {
   const at = name.lastIndexOf(" @");
   return at < 0 ? { name, printer: "" } : { name: name.slice(0, at), printer: name.slice(at + 2) };
 }
