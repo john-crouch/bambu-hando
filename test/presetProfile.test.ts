@@ -144,6 +144,18 @@ describe("readPresetProfile", () => {
     expect(read.printers).toEqual([X1C_06, X1C_04]);
   });
 
+  it("leaves out a sibling for a printer the installed BambuStudio doesn't list, never the read one", async () => {
+    const path = await written(built());
+    await written({ ...built(), name: "Acme PLA Matte Red @Bambu Lab Z9 0.4 nozzle" });
+    expect((await readPresetProfile(path, "default")).printers).toEqual([X1C_04]);
+    const z9 = await written({ ...built(), name: "Acme PLA Matte Red @Bambu Lab Z9 0.8 nozzle" });
+    // The read preset's own printer stays, so the run says plainly that BambuStudio doesn't know it.
+    expect((await readPresetProfile(z9, "default")).printers).toEqual([
+      "Bambu Lab Z9 0.8 nozzle",
+      X1C_04,
+    ]);
+  });
+
   it("refuses a preset outside filament/base/: a run would write a second one of its name", async () => {
     const path = await written(built(), join(baseFilamentDir(home), ".."));
     await expect(readPresetProfile(path, "default")).rejects.toThrow(/filament\/base/);

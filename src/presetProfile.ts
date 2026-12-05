@@ -4,10 +4,12 @@
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 
+import { SystemProfiles } from "./bambuProfiles.js";
 import { presetPath } from "./bambuStudio.js";
 import { normalizeRgba } from "./colors.js";
 import { errorMessage } from "./errors.js";
 import type { FilamentProfile } from "./models.js";
+import { bambuConfigDir } from "./paths.js";
 import { nozzleRange, type Preset } from "./presetEdit.js";
 import { checkedSettings, type PresetSettings } from "./presetSettings.js";
 import { readUserPresets, splitPresetName } from "./syncCheck.js";
@@ -135,11 +137,21 @@ export async function readPresetProfile(
       `${fileName} isn't in ${presetFolder}/filament/base/ under its own name, where a run keeps it: a run would write a second preset of the same name`,
     );
   const { presets } = await readUserPresets(presetFolder);
+  // A sibling for a printer the installed bundle doesn't list (kept from a newer BambuStudio, a printer since
+  // removed) would stop the whole run before the spool; the read preset's own printer stays, so a run for it
+  // says plainly that BambuStudio doesn't know it.
+  const known = new Set(
+    await SystemProfiles.load(bambuConfigDir()).then(
+      (system) => system.printers(),
+      () => [] as string[],
+    ),
+  );
   const others = presets
     .filter(
       (p) =>
         p.filamentId === profile.filamentId &&
         p.printer !== printer &&
+        known.has(p.printer) &&
         presetPath(profile, presetFolder, p.printer) === p.path,
     )
     .map((p) => p.printer);
