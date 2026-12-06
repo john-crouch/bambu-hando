@@ -78,13 +78,19 @@ The four wrong results of the probe become right, and remembered answers start t
   for import, as one `--link` does.
 - `SpoolRecord.assignedLocation` came forward from Phase 4: location evidence needs where a spool belongs,
   never where it is now.
-- Tags: the planner names the candidates of a still-asked spool with a tag whose 3DFP tag is unknown
-  (`plan.tagReads`); the command reads them (at most `MAX_TAG_READS` = 25 a run, dry runs included, since
-  the plan shown depends on them), keeps each until its spool's `updated_at` changes, and plans again.
-  The quota stops the reads like any call and leaves the spools asked. `spool_properties.bambu_tag_uid`
-  counts as a tag without a call (inferred).
+- Tags known to differ rule a pair out before any evidence, so weight, location or date never pair (and
+  then overwrite the tag of) a 3DFP spool carrying another tag. A spool with a tag and a choice to make
+  names its candidates whose 3DFP tag is unknown (`plan.tagReads`), even when weaker evidence paired it;
+  the command reads them (at most `MAX_TAG_READS` = 25 a run, dry runs included, since the plan shown
+  depends on them), keeps each until its spool's `updated_at` changes (only spools the account still has),
+  and plans again. The quota, a rejected key, lapsed access or no answer stops the reads and leaves the
+  spools asked; a cache that can't be written is a warning. `spool_properties.bambu_tag_uid` equal to a
+  SpoolEase tag counts as a match without a call (inferred); unequal, it counts for nothing.
+- A pair made because others took the rest is shown as such ("the only one left"), never as a plain
+  name match.
 - `--pair-any <id>` pairs the spool's whole group (the spools linked through 3DFP spools they both fit)
-  any way, the closest weights first. Nothing is remembered: the links are the answer.
+  any way, the closest weights first. Nothing is remembered: the links are the answer. It's heard for
+  every spool of a group, and for one the evidence (tags read in the same run, say) paired after all.
 - The asked row shows the evidence: each side's grams, location and dates.
 
 ## Phase 4: location and notes

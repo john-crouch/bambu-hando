@@ -71,7 +71,8 @@ for two filaments, uneven counts) it asks, naming the options that answer it;
 answers are remembered, and asked again only when what they were about changes.
 
 Options:
-  --dry-run                  Show the plan, change nothing
+  --dry-run                  Show the plan, change nothing (the 3DFP tags a plan needs
+                             are still read, a call each)
   --yes                      Apply without asking
   --link <id>=<code>         Link SpoolEase spool <id> to 3DFP spool <code> (repeatable)
   --add <id>=<filament>      Add SpoolEase spool <id> to 3DFP as filament <filament> (repeatable)
@@ -259,11 +260,12 @@ const labelled = (label: string, text: string): string => `${label.padEnd(LABEL)
 const indented = (text: string): string => " ".repeat(LABEL) + text;
 
 /** Why a pair of several spools of one filament was made. */
-const EVIDENCE_WHY: Record<Evidence | "any", string> = {
+const EVIDENCE_WHY: Record<Evidence | "rest" | "any", string> = {
   tag: "same tag",
   location: "same location",
   weight: "closest weight",
   date: "added closest to its purchase date",
+  rest: "the only one left once the others were paired",
   any: "paired any way, as answered",
 };
 
@@ -642,14 +644,17 @@ async function planAndApply(
         spools: listed.spools,
       });
       for (const [code, tag] of reads.tags) tags.set(code, tag);
-      if (reads.read) {
+      if (reads.calls) {
         const failed = reads.failed ? `, ${reads.failed} failed` : "";
         tagNotes.push(
-          `Read the tags of ${plural(reads.read, "3DFP spool")} to tell them apart (${plural(reads.read, "API call")}${failed}).`,
+          `Read the tags of ${plural(reads.read, "3DFP spool")} to tell them apart (${plural(reads.calls, "API call")}${failed}).`,
         );
       }
       if (reads.stopped)
         tagNotes.push(`Tags not read: ${reads.stopped}. The spools below stay asked.`);
+      else if (reads.left)
+        tagNotes.push(`${plural(reads.left, "more tag")} to read on the next run.`);
+      if (reads.warning) tagNotes.push(`Warning: ${reads.warning}.`);
       if (reads.tags.size) plan = planWith();
     }
   } finally {

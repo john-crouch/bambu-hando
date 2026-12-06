@@ -95,9 +95,40 @@ describe("several spools of one filament on both sides (B2)", () => {
     expect(kinds(result.rows)).toEqual(["linked", "linked", "ambiguous", "ambiguous"]);
   });
 
+  it("takes --pair-any for every spool of a group, and for one the evidence paired after all", () => {
+    const result = plan({
+      spoolease: [se("1", 500), se("2", 501)],
+      tdfp: [td("A", 503), td("B", 500)],
+      choices: { pairAny: new Set(["1", "2"]) },
+    });
+    expect(pairs(result)).toEqual(["1=B any", "2=A any"]);
+    expect(pairs(plan({ choices: { pairAny: new Set(["1"]) } }))).toEqual([
+      "1=B weight",
+      "2=A weight",
+    ]);
+  });
+
+  it("reads the tags of a tagged spool's candidates before trusting weaker evidence", () => {
+    const result = plan({ spoolease: [se("1", 800, { tagId: "04AA" }), se("2", 300)] });
+    expect(pairs(result)).toEqual(["1=B weight", "2=A weight"]);
+    expect(result.tagReads).toEqual(["A", "B"]);
+    const known = plan({
+      spoolease: [se("1", 800, { tagId: "04AA" }), se("2", 300)],
+      tags: new Map([
+        ["A", null],
+        ["B", null],
+      ]),
+    });
+    expect(known.tagReads).toEqual([]);
+  });
+
   it("refuses --pair-any for a spool with nothing to pair", () => {
-    expect(() => plan({ choices: { pairAny: new Set(["1"]) } })).toThrow(
-      new SyncPlanError("#1 has no question that --pair-any answers"),
-    );
+    expect(() =>
+      plan({
+        spoolease: [se("1", 800)],
+        tdfp: [td("A", 800)],
+        choices: { pairAny: new Set(["1"]) },
+      }),
+    ).toThrow(new SyncPlanError("#1 has no question that --pair-any answers"));
   });
 });

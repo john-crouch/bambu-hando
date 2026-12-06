@@ -22,21 +22,38 @@ export interface PairingFacts {
   locations: readonly LocationMapping[];
 }
 
-/** A pair, and the evidence that made it: null for the only fit either way, "any" for pairing any way. */
+/**
+ * A pair, and what made it: null for the only fit either way from the start, "rest" for the only one left once
+ * others were paired, "any" for pairing any way.
+ */
 export interface Pairing {
   tdfp: TdfpSpool;
-  by: Evidence | "any" | null;
+  by: Evidence | "rest" | "any" | null;
 }
 
 const squash = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]/g, "");
 
-/** A 3DFP spool's tag: as read, else as its list entry has it; undefined while unknown. */
+/** A 3DFP spool's tag: as read, else as its entry has it; undefined while unknown. */
 export function tdfpTag(tdfp: TdfpSpool, facts: PairingFacts): string | null | undefined {
   if (facts.tags.has(tdfp.shortCode)) return facts.tags.get(tdfp.shortCode) ?? null;
-  if (tdfp.bambuTagId !== undefined) return tdfp.bambuTagId;
-  // Inferred: the list's properties sometimes carry the tag (docs/assumptions.md).
+  return tdfp.bambuTagId;
+}
+
+const sameTag = (a: string, b: string): boolean => a.toUpperCase() === b.toUpperCase();
+
+/**
+ * The list's properties sometimes carry a tag uid (inferred to be the tag, docs/assumptions.md): taken as a match,
+ * never as a mismatch, since the field the sync writes is `bambu_tag_id`.
+ */
+function uidMatches(spool: SpoolRecord, tdfp: TdfpSpool): boolean {
   const uid = tdfp.spoolProperties?.bambu_tag_uid;
-  return typeof uid === "string" && uid ? uid : undefined;
+  return Boolean(spool.tagId && typeof uid === "string" && uid && sameTag(spool.tagId, uid));
+}
+
+/** Both tags known and different: never the same physical spool. */
+function tagsDiffer(spool: SpoolRecord, tdfp: TdfpSpool, facts: PairingFacts): boolean {
+  const tag = tdfpTag(tdfp, facts);
+  return Boolean(spool.tagId && tag && !sameTag(spool.tagId, tag) && !uidMatches(spool, tdfp));
 }
 
 /** The 3DFP location a SpoolEase spool's assigned location stands for; null when it has none. */
@@ -62,7 +79,7 @@ function measure(kind: Evidence, spool: SpoolRecord, tdfp: TdfpSpool, facts: Pai
   switch (kind) {
     case "tag": {
       const tag = tdfpTag(tdfp, facts);
-      return Boolean(spool.tagId && tag && spool.tagId.toUpperCase() === tag.toUpperCase());
+      return Boolean(spool.tagId && tag && sameTag(spool.tagId, tag)) || uidMatches(spool, tdfp);
     }
     case "location": {
       const at = assignedAs(spool, facts);
@@ -113,15 +130,37 @@ export function pairByEvidence(
   facts: PairingFacts,
 ): Map<string, Pairing> {
   const pairs = new Map<string, Pairing>();
-  const left = new Map(spools.map((spool) => [spool.id, [...(fits.get(spool.id) ?? [])]]));
+  // A 3DFP spool with another tag is never this spool, however close the rest.
+  const left = new Map(
+    spools.map((spool) => [
+      spool.id,
+      (fits.get(spool.id) ?? []).filter((tdfp) => !tagsDiffer(spool, tdfp, facts)),
+    ]),
+  );
   const suitors = (tdfp: TdfpSpool) =>
     spools.filter((spool) => left.get(spool.id)?.some((t) => t.shortCode === tdfp.shortCode));
+  // Spools with a choice to make from the start: their only fit later on is what tags or other pairs left.
+  const fitsOf = (tdfp: TdfpSpool) =>
+    spools.filter((spool) => fits.get(spool.id)?.some((t) => t.shortCode === tdfp.shortCode));
+  const contested = new Set(
+    spools
+      .filter((spool) => {
+        const candidates = fits.get(spool.id) ?? [];
+        return candidates.length > 1 || candidates.some((t) => fitsOf(t).length > 1);
+      })
+      .map((spool) => spool.id),
+  );
 
   const round = (): [SpoolRecord, TdfpSpool, Pairing["by"]][] => {
-    const only: [SpoolRecord, TdfpSpool, null][] = [];
+    const only: [SpoolRecord, TdfpSpool, "tag" | "rest" | null][] = [];
     for (const spool of spools) {
       const [one, ...more] = left.get(spool.id) ?? [];
-      if (one && !more.length && suitors(one).length === 1) only.push([spool, one, null]);
+      if (one && !more.length && suitors(one).length === 1)
+        only.push([
+          spool,
+          one,
+          !contested.has(spool.id) ? null : measure("tag", spool, one, facts) ? "tag" : "rest",
+        ]);
     }
     if (only.length) return only;
     for (const kind of EVIDENCE) {
@@ -150,6 +189,32 @@ export function pairByEvidence(
         );
     }
   return pairs;
+}
+
+/**
+ * The 3DFP spools whose tags, read, could tell a spool with a tag from its rivals: the candidates of a spool that had
+ * a choice to make, whose tag is unknown, unless the spool was paired by its tag.
+ */
+export function tagsWorthReading(
+  spools: readonly SpoolRecord[],
+  fits: ReadonlyMap<string, readonly TdfpSpool[]>,
+  pairs: ReadonlyMap<string, Pairing>,
+  facts: PairingFacts,
+): string[] {
+  const suitors = new Map<string, number>();
+  for (const spool of spools)
+    for (const tdfp of fits.get(spool.id) ?? [])
+      suitors.set(tdfp.shortCode, (suitors.get(tdfp.shortCode) ?? 0) + 1);
+  const codes = spools.flatMap((spool) => {
+    const candidates = fits.get(spool.id) ?? [];
+    const choice =
+      candidates.length > 1 || candidates.some((t) => (suitors.get(t.shortCode) ?? 0) > 1);
+    if (!spool.tagId || !choice || pairs.get(spool.id)?.by === "tag") return [];
+    return candidates
+      .filter((tdfp) => tdfpTag(tdfp, facts) === undefined && !uidMatches(spool, tdfp))
+      .map((tdfp) => tdfp.shortCode);
+  });
+  return [...new Set(codes)].sort();
 }
 
 /** "Pair them any way": the closest weights first (unknown last), then in the spools' order; extras stay unpaired. */

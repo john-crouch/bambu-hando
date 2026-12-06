@@ -54,9 +54,12 @@ describe("3DFP tags", () => {
         ["ABC123", "04AA"],
         ["DEF456", null],
       ]),
-      read: 3,
+      read: 2,
+      calls: 3,
       failed: 1,
+      left: 0,
       stopped: null,
+      warning: null,
     });
     expect((await stat(path)).mode & 0o777).toBe(0o600);
     expect(await cachedTags("acct1", spools, path)).toEqual(read.tags);
@@ -73,14 +76,44 @@ describe("3DFP tags", () => {
       path,
       max: 1,
     });
-    expect(read).toMatchObject({ read: 1, tags: new Map([["ABC123", "04AA"]]) });
+    expect(read).toMatchObject({ read: 1, calls: 1, left: 1, tags: new Map([["ABC123", "04AA"]]) });
   });
 
   it("stops at the quota, keeping what it read", async () => {
     server.quota.remaining = 1;
     const read = await readTags(client, ["ABC123", "DEF456"], { account: "acct1", spools, path });
     expect(read.tags).toEqual(new Map([["ABC123", "04AA"]]));
+    expect(read).toMatchObject({ calls: 1, left: 1 });
     expect(read.stopped).toMatch(/^the monthly 3DFilamentProfiles API quota is used up until /);
     expect(await cachedTags("acct1", spools, path)).toEqual(read.tags);
+  });
+
+  it("stops at a rejected key, lapsed access or no answer, instead of trying every spool", async () => {
+    server.replies["GET /api/v1/my/spools/ABC123"] = {
+      status: 401,
+      body: { error: { code: "unauthorized", message: "Invalid API key" } },
+    };
+    const rejected = await readTags(client, ["ABC123", "DEF456"], {
+      account: "acct1",
+      spools,
+      path,
+    });
+    expect(rejected).toMatchObject({ calls: 1, left: 1, tags: new Map() });
+    expect(rejected.stopped).toMatch(/rejected the API key/);
+    await server.close();
+    const gone = await readTags(client, ["ABC123", "DEF456"], { account: "acct1", spools, path });
+    expect(gone).toMatchObject({ calls: 1, left: 1 });
+    expect(gone.stopped).toMatch(/^can't reach 3DFilamentProfiles/);
+    server = await startFilamentProfilesServer();
+  });
+
+  it("forgets spools the account no longer has, and gives the tags read when it can't keep them", async () => {
+    await readTags(client, ["ABC123", "DEF456"], { account: "acct1", spools, path });
+    await readTags(client, ["ABC123"], { account: "acct1", spools: [spools[0]!], path });
+    expect(Object.keys(JSON.parse(await readFile(path, "utf-8")).tags)).toEqual(["ABC123"]);
+    const unwritable = join(path, "inside-a-file", "tags.json");
+    const read = await readTags(client, ["ABC123"], { account: "acct1", spools, path: unwritable });
+    expect(read.tags).toEqual(new Map([["ABC123", "04AA"]]));
+    expect(read.warning).toMatch(/^the tags read couldn't be kept: /);
   });
 });

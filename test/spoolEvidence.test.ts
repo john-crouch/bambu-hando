@@ -58,7 +58,7 @@ describe("pairing by evidence", () => {
     const tdfp = [td("A", 518), td("B", 900)];
     expect(paired(pairByEvidence(spools, everyFit(spools, tdfp), NONE))).toEqual({
       "2": "A weight",
-      "1": "B null",
+      "1": "B rest",
     });
   });
 
@@ -71,15 +71,35 @@ describe("pairing by evidence", () => {
     ]);
     expect(paired(pairByEvidence(spools, everyFit(spools, tdfp), { ...NONE, tags }))).toEqual({
       "2": "A tag",
-      "1": "B null",
+      "1": "B rest",
     });
   });
 
-  it("reads a tag 3DFP's list already has, in the spool or its properties", () => {
+  it("knows a 3DFP spool's tag as read or as its entry has it, never by the properties' uid alone", () => {
     expect(tdfpTag(td("A", 1, { bambuTagId: "04AA" }), NONE)).toBe("04AA");
-    expect(tdfpTag(td("A", 1, { spoolProperties: { bambu_tag_uid: "04BB" } }), NONE)).toBe("04BB");
     expect(tdfpTag(td("A", 1), { ...NONE, tags: new Map([["A", null]]) })).toBeNull();
+    expect(
+      tdfpTag(td("A", 1, { spoolProperties: { bambu_tag_uid: "04BB" } }), NONE),
+    ).toBeUndefined();
     expect(tdfpTag(td("A", 1), NONE)).toBeUndefined();
+  });
+
+  it("takes the properties' tag uid as a match, without a read", () => {
+    const spools = [se("1", 500, { tagId: "04BB" }), se("2", 500)];
+    const tdfp = [td("A", 500), td("B", 500, { spoolProperties: { bambu_tag_uid: "04bb" } })];
+    expect(paired(pairByEvidence(spools, everyFit(spools, tdfp), NONE))).toEqual({
+      "1": "B tag",
+      "2": "A rest",
+    });
+  });
+
+  it("never pairs spools whose tags are known to differ, whatever else agrees", () => {
+    const spools = [se("1", 505, { tagId: "04AA" }), se("2", 900)];
+    const tdfp = [td("A", 500), td("B", 900)];
+    const tags = new Map([["A", "04CC"]]);
+    expect(paired(pairByEvidence(spools, everyFit(spools, tdfp), { ...NONE, tags }))).toEqual({
+      "2": "B weight",
+    });
   });
 
   it("pairs by assigned location, through the location map or the same name", () => {
@@ -97,7 +117,7 @@ describe("pairing by evidence", () => {
     expect(paired(pairByEvidence(spools, everyFit(spools, tdfp), { ...NONE, locations }))).toEqual({
       "1": "B location",
       "2": "A location",
-      "3": "C null",
+      "3": "C rest",
     });
   });
 

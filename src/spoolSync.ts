@@ -18,7 +18,7 @@ import {
   type PairingFacts,
   pairAnyWay,
   pairByEvidence,
-  tdfpTag,
+  tagsWorthReading,
 } from "./spoolEvidence.js";
 import type { SpoolRecord } from "./spoolease.js";
 import { remainingGrams } from "./spoolInventory.js";
@@ -195,7 +195,7 @@ export type SyncRow =
       kind: "linked";
       how: LinkHow;
       /** What told a matched pair apart from other spools of its filament; absent when it was the only fit. */
-      evidence?: Evidence | "any";
+      evidence?: Evidence | "rest" | "any";
       spool: SpoolRecord;
       tdfp: TdfpSpool;
       before: SpoolLink | null;
@@ -454,7 +454,7 @@ function linkedRow(
   before: SpoolLink | null,
   how: LinkHow,
   now: Date,
-  evidence: Evidence | "any" | null = null,
+  evidence: Evidence | "rest" | "any" | null = null,
 ): SyncRow {
   const left = remainingGrams(spool);
   const weight = weightVerdict(before?.agreed ?? null, left, tdfp.remainingGrams);
@@ -1083,10 +1083,14 @@ export function planSync(input: SyncInput): SyncPlan {
         ]),
     );
   };
+  // Asked before any pairing any way, so an answer for each spool of a group is heard, and one evidence paired too.
+  const askedBefore = unpaired();
   for (const id of choices.pairAny ?? []) {
+    const evidenced = (pairings.get(id)?.by ?? null) !== null;
+    if (!askedBefore.get(id)?.length && !evidenced) continue;
+    answering.take("pairAny", id);
     const rest = unpaired();
     if (!rest.get(id)?.length) continue;
-    answering.take("pairAny", id);
     // The spools linked to this one through a 3DFP spool they both fit.
     const group = new Set([id]);
     for (let grown = true; grown; ) {
@@ -1214,17 +1218,12 @@ export function planSync(input: SyncInput): SyncPlan {
     filaments: [...filamentLinks.values()],
     brandAliases,
     carried,
-    tagReads: [
-      ...new Set(
-        rows.flatMap((row) =>
-          row.kind === "ambiguous" && row.spool.tagId
-            ? row.candidates
-                .filter((tdfp) => tdfpTag(tdfp, facts) === undefined)
-                .map((tdfp) => tdfp.shortCode)
-            : [],
-        ),
-      ),
-    ].sort(),
+    tagReads: tagsWorthReading(
+      open.filter((spool) => !only || only.has(spool.id)),
+      fits,
+      pairings,
+      facts,
+    ),
     now: input.now,
   };
 }
