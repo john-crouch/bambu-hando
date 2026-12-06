@@ -18,6 +18,7 @@ import { remainingGrams } from "./spoolInventory.js";
 import {
   type Answer,
   type BrandAlias,
+  EXTERNAL_ID_PREFIX,
   externalIdFor,
   externalIdIsOurs,
   type FilamentLink,
@@ -257,6 +258,8 @@ export type SyncRow =
       spool: SpoolRecord;
       tdfp: TdfpSpool;
       link: SpoolLink;
+      /** The sides whose filament changed since the link, merges aside; none when only `expected` disagrees. */
+      moved: ("spoolease" | "3dfp")[];
       expected: number | null;
       replaceWith: number | null;
     }
@@ -275,6 +278,11 @@ export type SyncRow =
       tag: string | null;
       note?: string;
     }
+  /**
+   * Finishes setting a 3DFP spool answered used up to 0 g, clearing the SpoolEase ID it still holds: an earlier
+   * sync's update of it didn't go through (a replacement's old spool, say).
+   */
+  | { kind: "zero"; tdfp: TdfpSpool; patch: SpoolPatch }
   /** A question: the 3DFP spool this one was linked to was deleted, with filament left on SpoolEase's. */
   | { kind: "tdfp-deleted"; spool: SpoolRecord; grams: number | null }
   /**
@@ -380,7 +388,7 @@ export class SyncPlanError extends Error {}
 /** The calls applying these rows takes: their 3DFP updates go up to MAX_BULK_UPDATES a call, each add (tag included) one. */
 export function planCalls(rows: SyncRow[]): number {
   const updates = rows.filter(
-    (row) => (row.kind === "linked" || row.kind === "unlinked") && row.patch,
+    (row) => (row.kind === "linked" || row.kind === "unlinked" || row.kind === "zero") && row.patch,
   ).length;
   const adds = rows.filter((row) => row.kind === "add").length;
   // A replacement's add, then its own update of the old spool once the add went through.
@@ -394,6 +402,7 @@ function rowChanges(row: SyncRow): boolean {
     row.kind === "add" ||
     row.kind === "replace" ||
     row.kind === "unlinked" ||
+    row.kind === "zero" ||
     (row.kind === "settled" && row.answered)
   );
 }
@@ -491,6 +500,7 @@ function rowSpool(row: SyncRow): string | null {
     case "spoolease-deleted":
       return row.link.spoolease;
     case "tdfp-only":
+    case "zero":
       return null;
     default:
       return row.spool?.id ?? null;
@@ -580,8 +590,17 @@ export function planSync(input: SyncInput): SyncPlan {
       throw new SyncPlanError(`#${id} isn't linked`);
   const only = choices.only;
   if (only) {
+    // A linked spool deleted in SpoolEase is named by its ID, to answer its question.
     for (const id of only)
-      if (!seById.has(id)) throw new SyncPlanError(`SpoolEase has no spool #${id}`);
+      if (!seById.has(id) && !input.links.some((link) => link.spoolease === id))
+        throw new SyncPlanError(`SpoolEase has no spool #${id}`);
+    for (const code of chosenCodes) {
+      const holder = input.links.find((link) => link.tdfp === code);
+      if (holder && !only.has(holder.spoolease))
+        throw new SyncPlanError(
+          `3DFP spool ${code} is linked to #${holder.spoolease}, which --only leaves out`,
+        );
+    }
     const about = [
       ...chosenLinks.keys(),
       ...chosenAdds.keys(),
@@ -626,6 +645,8 @@ export function planSync(input: SyncInput): SyncPlan {
     return { spool, code: spool.slicerFilament };
   };
   for (const [id, filamentId] of choices.same ?? []) {
+    if (knownFilament(filamentId) === null)
+      throw new SyncPlanError(`--same takes a 3DFP filament number, not ${filamentId}`);
     const { code } = answerable(id, "same");
     const linked = input.links.find((link) => link.spoolease === id);
     if (linked)
@@ -648,6 +669,9 @@ export function planSync(input: SyncInput): SyncPlan {
     if (input.links.some((link) => link.spoolease === id && link.tdfp === shortCode))
       throw new SyncPlanError(`#${id} is linked to ${shortCode}: --forget answers that`);
     answers.give("distinct", distinctKey(code, canon(filamentId)), id, input.now);
+    // The code was linked to the very filament it's told apart from: that link was wrong.
+    const linkedTo = filamentLinks.get(code)?.filamentId;
+    if (linkedTo !== undefined && sameFilament(linkedTo, filamentId)) filamentLinks.delete(code);
   }
   // One physical spool entered twice on one side (B8).
   const givenDuplicates = new Set<string>();
@@ -704,26 +728,6 @@ export function planSync(input: SyncInput): SyncPlan {
   const apart = (code: string, filamentId: number) =>
     code !== "" && answers.has("distinct", distinctKey(code, canon(filamentId)));
 
-  // A pair linked across brand spellings teaches that they're one brand (B6): kept pairs and chosen ones.
-  const brandAliases = [...(input.brandAliases ?? [])];
-  const learn = (spool: SpoolRecord, tdfp: TdfpSpool) => {
-    const brand = brandsThrough(brandAliases);
-    const from = squash(spool.brand);
-    const to = squash(tdfp.brand);
-    if (from && to && brand(spool.brand) !== brand(tdfp.brand)) brandAliases.push({ from, to });
-  };
-  for (const link of input.links) {
-    const spool = seById.get(link.spoolease);
-    const tdfp = tdByCode.get(link.tdfp);
-    if (spool && tdfp && !unlinks.has(link.spoolease)) learn(spool, tdfp);
-  }
-  for (const [id, code] of chosenLinks) {
-    const spool = seById.get(id);
-    const tdfp = tdByCode.get(code);
-    if (spool && tdfp) learn(spool, tdfp);
-  }
-  const brand = brandsThrough(brandAliases);
-
   const dropped: SyncRow[] = [];
   const bySpool = new Map<string, SyncRow>();
   const takenCodes = new Set<string>();
@@ -759,23 +763,36 @@ export function planSync(input: SyncInput): SyncPlan {
       const print = link.fingerprint;
       const filamentId = knownFilament(tdfp.filamentId);
       const expected = code ? filamentLinks.get(code)?.filamentId : undefined;
-      const changed =
-        (print.slicerFilament !== null && code !== print.slicerFilament) ||
-        (print.filamentId !== null &&
-          filamentId !== null &&
-          !sameFilament(print.filamentId, filamentId));
+      const moved: ("spoolease" | "3dfp")[] = [];
+      if (print.slicerFilament !== null && code !== print.slicerFilament) moved.push("spoolease");
+      if (
+        print.filamentId !== null &&
+        filamentId !== null &&
+        !sameFilament(print.filamentId, filamentId)
+      )
+        moved.push("3dfp");
+      const changed = moved.length > 0;
+      // This pair kept as it is by an earlier answer, while its 3DFP filament stays the one it was kept with.
+      const keptKey =
+        filamentId === null
+          ? null
+          : `${spoolKey(spool)}|${tdfpKey(tdfp.shortCode)}|filament:${canon(filamentId)}`;
       const fits =
-        expected !== undefined && filamentId !== null
+        (keptKey !== null && answers.has("keep", keptKey)) ||
+        (expected !== undefined && filamentId !== null
           ? sameFilament(expected, filamentId)
-          : !changed;
+          : !changed);
       if (fits || answering.take("keep", spool.id)) {
-        if (!fits && code && filamentId !== null)
+        // A code with no filament link takes this pair's; one with a link keeps it for its other pairs, and this
+        // pair is remembered as kept.
+        if (!fits && code && filamentId !== null && expected === undefined)
           filamentLinks.set(code, {
             code,
             filamentId,
             how: "answered",
             at: input.now.toISOString(),
           });
+        else if (!fits && keptKey !== null) answers.give("keep", keptKey, spool.id, input.now);
         bySpool.set(spool.id, linkedRow(spool, tdfp, link, "kept", input.now));
         continue;
       }
@@ -826,6 +843,7 @@ export function planSync(input: SyncInput): SyncPlan {
         spool,
         tdfp,
         link,
+        moved,
         expected: expected ?? null,
         replaceWith,
       });
@@ -877,6 +895,19 @@ export function planSync(input: SyncInput): SyncPlan {
     if (spool)
       bySpool.set(id, addRow(spool, filamentId, input.filamentById?.(filamentId) ?? null, true));
   }
+
+  // A pair linked across brand spellings teaches that they're one brand (B6): pairs that stay linked as they are, and
+  // chosen ones; never a reused ID's or a changed filament's.
+  const brandAliases = [...(input.brandAliases ?? [])];
+  for (const row of bySpool.values()) {
+    if (row.kind !== "linked") continue;
+    const known = brandsThrough(brandAliases);
+    const from = squash(row.spool.brand);
+    const to = squash(row.tdfp.brand);
+    if (from && to && known(row.spool.brand) !== known(row.tdfp.brand))
+      brandAliases.push({ from, to });
+  }
+  const brand = brandsThrough(brandAliases);
 
   // What's remembered about the SpoolEase spools nothing above settled.
   for (const spool of input.spoolease) {
@@ -1076,6 +1107,15 @@ export function planSync(input: SyncInput): SyncPlan {
   const tdfpOnly: SyncRow[] = freeTdfp
     .filter((tdfp) => !claimed.has(tdfp.shortCode))
     .map((tdfp) => ({ kind: "tdfp-only", tdfp }));
+  for (const tdfp of input.tdfp)
+    if (
+      answers.has("used-up", tdfpKey(tdfp.shortCode)) &&
+      tdfp.remainingGrams > 0 &&
+      tdfp.externalId?.startsWith(EXTERNAL_ID_PREFIX) &&
+      !takenCodes.has(tdfp.shortCode) &&
+      !unlinkedCodes.has(tdfp.shortCode)
+    )
+      tdfpOnly.push({ kind: "zero", tdfp, patch: { remainingGrams: 0, externalId: null } });
   for (const tdfp of input.tdfp) {
     const duplicate = duplicates.get(tdfpKey(tdfp.shortCode));
     if (duplicate && !takenCodes.has(tdfp.shortCode))
@@ -1147,12 +1187,14 @@ export interface AppliedSync {
 }
 
 type LinkedRow = Extract<SyncRow, { kind: "linked" }>;
-type UpdateRow = Extract<SyncRow, { kind: "linked" | "unlinked" }> & { patch: SpoolPatch };
+type UpdateRow = Extract<SyncRow, { kind: "linked" | "unlinked" | "zero" }> & {
+  patch: SpoolPatch;
+};
 type AddRow = Extract<SyncRow, { kind: "add" | "replace" }>;
 
 /** The 3DFP spool an update goes to. */
 const updateCode = (row: UpdateRow): string =>
-  row.kind === "linked" ? row.tdfp.shortCode : row.link.tdfp;
+  row.kind === "unlinked" ? row.link.tdfp : row.tdfp.shortCode;
 
 /** A linked row whose update didn't go through keeps the link, without what wasn't sent. */
 const unsentLink = (row: LinkedRow): SpoolLink => ({
@@ -1189,15 +1231,18 @@ export async function applySync(
   const keptOnFailure = (row: UpdateRow): SpoolLink | null =>
     row.kind === "linked"
       ? unsentLink(row)
-      : row.reason === "asked" ||
-          row.reason === "spoolease-gone" ||
-          row.reason === "used-up" ||
-          row.reason === "forgotten"
-        ? row.link
-        : null;
+      : row.kind === "zero"
+        ? null
+        : row.reason === "asked" ||
+            row.reason === "spoolease-gone" ||
+            row.reason === "used-up" ||
+            row.reason === "forgotten"
+          ? row.link
+          : null;
   const pending = plan.rows.filter(
     (row): row is UpdateRow =>
-      (row.kind === "linked" || row.kind === "unlinked") && row.patch !== null,
+      (row.kind === "linked" || row.kind === "unlinked" || row.kind === "zero") &&
+      row.patch !== null,
   );
   // An update the API would refuse fails alone, without a call, instead of failing its whole batch.
   const updates: UpdateRow[] = [];

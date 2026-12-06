@@ -700,6 +700,8 @@ describe("bambu-hando 3dfp sync", () => {
       ["--add", "1=abc"],
       ["--unlink", ""],
       ["--same", "1=x"],
+      ["--same", "1=0"],
+      ["--add", "1=0"],
       ["--note", "1"],
       ["--note", `1=${"x".repeat(501)}`],
       ["extra"],

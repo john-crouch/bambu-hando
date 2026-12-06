@@ -217,9 +217,9 @@ function ids(values: string[] | undefined, option: string): Set<string> {
 function parseChoices(values: SyncValues): SyncChoices {
   return {
     link: parsePairs(values.link ?? [], "link", /^\S+$/),
-    add: numbered(parsePairs(values.add ?? [], "add", /^\d+$/)),
+    add: numbered(parsePairs(values.add ?? [], "add", /^[1-9]\d*$/)),
     distinct: parsePairs(values.distinct ?? [], "distinct", /^\S+$/),
-    same: numbered(parsePairs(values.same ?? [], "same", /^\d+$/)),
+    same: numbered(parsePairs(values.same ?? [], "same", /^[1-9]\d*$/)),
     notes: parseNotes(values.note ?? []),
     duplicate: parseDuplicates(values.duplicate ?? []),
     ...(values.only?.length ? { only: ids(values.only, "only") } : {}),
@@ -333,15 +333,15 @@ function rowLines(row: SyncRow): string[] {
     const print = row.link.fingerprint;
     const code = row.spool.slicerFilament || "none";
     const changes = [
-      print.slicerFilament !== null && print.slicerFilament !== row.spool.slicerFilament
+      row.moved.includes("spoolease")
         ? `SpoolEase's custom filament ${print.slicerFilament} → ${code}`
         : null,
-      print.filamentId !== null && print.filamentId !== row.tdfp.filamentId
+      row.moved.includes("3dfp")
         ? `3DFP's filament #${print.filamentId} → #${row.tdfp.filamentId}`
         : null,
     ].filter(Boolean);
     const why =
-      row.expected !== null && changes.length === 0
+      row.moved.length === 0
         ? `custom filament ${code} is 3DFP filament #${row.expected}, this 3DFP spool #${row.tdfp.filamentId}`
         : `the filament changed since they were linked (${changes.join("; ")})`;
     const replace =
@@ -475,6 +475,13 @@ function rowLines(row: SyncRow): string[] {
       indented(`or --local ${row.spool.id}: keep its custom filament off 3DFP`),
     ];
   }
+  if (row.kind === "zero")
+    return [
+      labelled(
+        "Finish",
+        `${row.tdfp.shortCode} ${tdName(row.tdfp)}: set to 0 g and its SpoolEase ID cleared (an earlier sync's update of it didn't go through)`,
+      ),
+    ];
   return [
     labelled(
       "3DFP only",
@@ -633,9 +640,11 @@ async function planAndApply(
           ? `#${row.spool.id}`
           : row.kind === "replace"
             ? `#${row.spool.id} ↔ ${row.old.shortCode}`
-            : row.kind === "unlinked"
-              ? `#${row.link.spoolease} ↔ ${row.link.tdfp}`
-              : "";
+            : row.kind === "zero"
+              ? row.tdfp.shortCode
+              : row.kind === "unlinked"
+                ? `#${row.link.spoolease} ↔ ${row.link.tdfp}`
+                : "";
     failures.push(labelled("Failed", `${what}: ${outcome.error}`));
   });
   reportSetAside(await saveApplied(applied), io);

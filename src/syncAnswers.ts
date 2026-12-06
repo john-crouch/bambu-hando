@@ -3,7 +3,7 @@
 
 import type { TdfpSpool } from "./filamentProfiles.js";
 import type { SpoolRecord } from "./spoolease.js";
-import type { Answer, AnswerKind } from "./spoolLinks.js";
+import { type Answer, type AnswerKind, EXTERNAL_ID_PREFIX } from "./spoolLinks.js";
 
 /** Grams left at or under which a spool counts as used up. */
 export const USED_UP_G = 50;
@@ -29,7 +29,8 @@ export const duplicateKey = (extra: string, kept: string): string => `${extra}|$
 
 /**
  * The answers whose subjects are still there: a SpoolEase record's while that record is, a 3DFP spool's while that
- * spool is (a used-up one only while 3DFP shows it empty), a duplicate's while both records are. A CSV code's stay.
+ * spool is (a used-up one while 3DFP shows it empty, or it still holds a SpoolEase ID whose clear is unfinished), a
+ * pair's while both records are. A CSV code's and a filament's stay.
  */
 export function liveAnswers(
   answers: readonly Answer[],
@@ -42,14 +43,17 @@ export function liveAnswers(
     if (key.startsWith("spool:")) return records.has(key);
     if (key.startsWith("tdfp:")) {
       const spool = spools.get(key);
-      return spool !== undefined && (kind !== "used-up" || spool.remainingGrams === 0);
+      return (
+        spool !== undefined &&
+        (kind !== "used-up" ||
+          spool.remainingGrams === 0 ||
+          spool.externalId?.startsWith(EXTERNAL_ID_PREFIX) === true)
+      );
     }
     return true;
   };
   return answers.filter((answer) =>
-    answer.kind === "duplicate"
-      ? answer.key.split("|").every((part) => lives(part, answer.kind))
-      : lives(answer.key, answer.kind),
+    answer.key.split("|").every((part) => lives(part, answer.kind)),
   );
 }
 

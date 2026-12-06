@@ -59,6 +59,7 @@ describe("a linked pair whose filament changed (C5)", () => {
         spool: moved,
         tdfp: inStep,
         link: pair,
+        moved: ["spoolease"],
         expected: null,
         replaceWith: null,
       },
