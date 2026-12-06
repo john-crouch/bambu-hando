@@ -68,6 +68,8 @@ Options:
   --link <id>=<code>         Link SpoolEase spool <id> to 3DFP spool <code> (repeatable)
   --add <id>=<filament>      Add SpoolEase spool <id> to 3DFP as filament <filament> (repeatable)
   --unlink <id>              Forget SpoolEase spool <id>'s link (repeatable)
+  --only <id>                Sync SpoolEase spool <id> alone, leaving every other spool as it
+                             is (repeatable): to push a spool just added without waiting
 
 Answers to the plan's questions (each repeatable, each named on its question):
   --used-up <id>             Spool <id>, deleted in SpoolEase, was used up: 3DFP's goes to 0 g
@@ -106,6 +108,7 @@ const OPTIONS = {
   link: { type: "string", multiple: true },
   add: { type: "string", multiple: true },
   unlink: { type: "string", multiple: true },
+  only: { type: "string", multiple: true },
   "used-up": { type: "string", multiple: true },
   keep: { type: "string", multiple: true },
   restore: { type: "string", multiple: true },
@@ -213,6 +216,7 @@ function parseChoices(values: SyncValues): SyncChoices {
     same: numbered(parsePairs(values.same ?? [], "same", /^\d+$/)),
     notes: parseNotes(values.note ?? []),
     duplicate: parseDuplicates(values.duplicate ?? []),
+    ...(values.only?.length ? { only: ids(values.only, "only") } : {}),
     unlink: ids(values.unlink, "unlink"),
     usedUp: ids(values["used-up"], "used-up"),
     keep: ids(values.keep, "keep"),
@@ -579,6 +583,10 @@ async function planAndApply(
   io.stdout(
     `Spool sync: SpoolEase ${connection.host} (${plural(seSpools.length, "spool")}) · 3DFilamentProfiles (${plural(listed.spools.length, "spool")}, ${fetched})\n\n`,
   );
+  if (choices.only) {
+    const spools = [...choices.only].map((id) => `#${id}`).join(", ");
+    io.stdout(`Only ${spools}: every other spool is left as it is.\n\n`);
+  }
   const lines = plan.rows.flatMap(rowLines);
   if (lines.length) io.stdout(`${lines.join("\n")}\n\n`);
 

@@ -53,12 +53,23 @@ export function liveAnswers(
   );
 }
 
-/** The answers a plan works with: looked up, given and dropped by kind and key, listed in the order given. */
+/** An answer given or dropped while planning, and the SpoolEase spool it was about. */
+interface AnswerChange {
+  answer: Answer;
+  given: boolean;
+  about: string;
+}
+
+/**
+ * The answers a plan works with: looked up, given and dropped by kind and key, listed in the order given. Each change
+ * names the SpoolEase spool it's about, so a plan of some spools keeps only the changes about them (`scoped`).
+ */
 export class AnswerBook {
   private readonly byKey = new Map<string, Answer>();
+  private readonly changes: AnswerChange[] = [];
 
-  constructor(answers: readonly Answer[]) {
-    for (const answer of answers) this.byKey.set(`${answer.kind} ${answer.key}`, answer);
+  constructor(private readonly before: readonly Answer[]) {
+    for (const answer of before) this.byKey.set(`${answer.kind} ${answer.key}`, answer);
   }
 
   get(kind: AnswerKind, key: string): Answer | undefined {
@@ -69,20 +80,34 @@ export class AnswerBook {
     return this.byKey.has(`${kind} ${key}`);
   }
 
-  give(kind: AnswerKind, key: string, at: Date, seen?: number[]): void {
-    this.byKey.set(`${kind} ${key}`, {
-      kind,
-      key,
-      at: at.toISOString(),
-      ...(seen ? { seen } : {}),
-    });
+  /** Gives an answer about SpoolEase spool `about`. */
+  give(kind: AnswerKind, key: string, about: string, at: Date, seen?: number[]): void {
+    const answer = { kind, key, at: at.toISOString(), ...(seen ? { seen } : {}) };
+    this.byKey.set(`${kind} ${key}`, answer);
+    this.changes.push({ answer, given: true, about });
   }
 
-  drop(kind: AnswerKind, key: string): void {
+  /** Drops an answer, if there is one, about SpoolEase spool `about`. */
+  drop(kind: AnswerKind, key: string, about: string): void {
+    const answer = this.byKey.get(`${kind} ${key}`);
+    if (!answer) return;
     this.byKey.delete(`${kind} ${key}`);
+    this.changes.push({ answer, given: false, about });
   }
 
   list(): Answer[] {
     return [...this.byKey.values()];
+  }
+
+  /** The answers as they were, with only the changes about the spools in `only`. */
+  scoped(only: ReadonlySet<string>): Answer[] {
+    const book = new Map(this.before.map((answer) => [`${answer.kind} ${answer.key}`, answer]));
+    for (const change of this.changes) {
+      if (!only.has(change.about)) continue;
+      const key = `${change.answer.kind} ${change.answer.key}`;
+      if (change.given) book.set(key, change.answer);
+      else book.delete(key);
+    }
+    return [...book.values()];
   }
 }

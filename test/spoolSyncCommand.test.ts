@@ -644,6 +644,39 @@ describe("bambu-hando 3dfp sync", () => {
     ]);
   });
 
+  it("syncs only the spools given with --only, leaving the others' links and 3DFP spools alone", async () => {
+    await sync("--yes");
+    const linked = await savedLinks();
+    spoolease.spools = [
+      seSpool({ weight_current: "700" }),
+      seSpool({
+        id: "2",
+        tag_id: "",
+        color_name: "Black",
+        color_code: "000000FF",
+        slicer_filament: "PBLACK",
+      }),
+    ];
+    tdfp.filaments = [
+      serverFilament(),
+      serverFilament({ id: 202, color: "Black", rgb: "#000000" }),
+    ];
+    expect(
+      await main(["3dfp", "search", "--online", "Sunlu PETG Black"], {
+        stdout: () => {},
+        stderr: () => {},
+      }),
+    ).toBe(0);
+    const before = writes().length;
+    const { stdout } = await sync("--yes", "--only", "2");
+    expect(stdout).toContain("Only #2: every other spool is left as it is.");
+    expect(stdout).not.toContain("#1 ");
+    expect(writes().slice(before)).toMatchObject([
+      ["POST", "/api/v1/my/spools", { filament_id: 202, external_id: "spoolease:2" }],
+    ]);
+    expect(await savedLinks()).toMatchObject([linked[0], { spoolease: "2", tdfp: "NEW001" }]);
+  });
+
   it("refuses an answer no question asks for", async () => {
     expect(await sync("--dry-run", "--used-up", "1")).toMatchObject({
       code: 2,

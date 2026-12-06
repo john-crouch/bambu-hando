@@ -303,6 +303,8 @@ export interface SyncPlan {
   filaments: FilamentLink[];
   /** The brand aliases to keep: the book's, and the ones this run's links teach. */
   brandAliases: BrandAlias[];
+  /** Links of the spools a plan of some spools (`only`) leaves out, kept exactly as they were. */
+  carried: SpoolLink[];
   /** When it was planned: new links are dated with it. */
   now: Date;
 }
@@ -346,6 +348,8 @@ export interface SyncChoices {
   duplicate?: Map<string, string>;
   /** SpoolEase id → notes for the 3DFP spool it's added as, or replaced with. */
   notes?: Map<string, string>;
+  /** SpoolEase ids: plan these spools alone, carrying every other link and answer as it is (A5). */
+  only?: Set<string>;
 }
 
 export interface SyncInput {
@@ -480,6 +484,34 @@ function addRow(
   };
 }
 
+/** The SpoolEase spool a row is about; null for 3DFP's spools nothing on SpoolEase fits. */
+function rowSpool(row: SyncRow): string | null {
+  switch (row.kind) {
+    case "unlinked":
+    case "spoolease-deleted":
+      return row.link.spoolease;
+    case "tdfp-only":
+      return null;
+    default:
+      return row.spool?.id ?? null;
+  }
+}
+
+/** The link a row has before the sync: what a plan that leaves the row out keeps. */
+function rowLink(row: SyncRow): SpoolLink | null {
+  switch (row.kind) {
+    case "linked":
+      return row.before;
+    case "unlinked":
+    case "spoolease-deleted":
+    case "changed":
+    case "replace":
+      return row.link;
+    default:
+      return null;
+  }
+}
+
 /** The choice flags answering questions, by the SyncChoices field each fills. */
 const ANSWER_FLAGS = {
   usedUp: "used-up",
@@ -546,20 +578,40 @@ export function planSync(input: SyncInput): SyncPlan {
   for (const id of unlinks)
     if (!input.links.some((link) => link.spoolease === id))
       throw new SyncPlanError(`#${id} isn't linked`);
+  const only = choices.only;
+  if (only) {
+    for (const id of only)
+      if (!seById.has(id)) throw new SyncPlanError(`SpoolEase has no spool #${id}`);
+    const about = [
+      ...chosenLinks.keys(),
+      ...chosenAdds.keys(),
+      ...unlinks,
+      ...(Object.keys(ANSWER_FLAGS) as (keyof typeof ANSWER_FLAGS)[]).flatMap((field) => [
+        ...(choices[field] ?? []),
+      ]),
+      ...(choices.distinct?.keys() ?? []),
+      ...(choices.same?.keys() ?? []),
+      ...(choices.notes?.keys() ?? []),
+    ];
+    for (const id of about) if (!only.has(id)) throw new SyncPlanError(`#${id} isn't in --only`);
+    for (const [copy, kept] of choices.duplicate ?? [])
+      if (!only.has(copy) || !seById.has(kept))
+        throw new SyncPlanError(`--duplicate ${copy}=${kept} isn't about a spool in --only`);
+  }
 
   // A chosen pair is the user's word on both spools: what was remembered about either no longer stands.
   for (const [id, code] of chosenLinks) {
     const spool = seById.get(id);
     if (spool) {
-      answers.drop("deleted-on-3dfp", spoolKey(spool));
-      answers.drop("local-only", spoolKey(spool));
+      answers.drop("deleted-on-3dfp", spoolKey(spool), spool.id);
+      answers.drop("local-only", spoolKey(spool), spool.id);
     }
-    answers.drop("used-up", tdfpKey(code));
-    answers.drop("keep", tdfpKey(code));
+    answers.drop("used-up", tdfpKey(code), id);
+    answers.drop("keep", tdfpKey(code), id);
   }
   for (const id of chosenAdds.keys()) {
     const spool = seById.get(id);
-    if (spool) answers.drop("deleted-on-3dfp", spoolKey(spool));
+    if (spool) answers.drop("deleted-on-3dfp", spoolKey(spool), id);
   }
 
   // Same filament? The filament links, as the book has them and as this run's answers say.
@@ -581,8 +633,8 @@ export function planSync(input: SyncInput): SyncPlan {
         `#${id} is linked to ${linked.tdfp}: --same answers spools not on 3DFP yet`,
       );
     filamentLinks.set(code, { code, filamentId, how: "answered", at: input.now.toISOString() });
-    answers.drop("distinct", distinctKey(code, canon(filamentId)));
-    answers.drop("local-only", codeKey(code));
+    answers.drop("distinct", distinctKey(code, canon(filamentId)), id);
+    answers.drop("local-only", codeKey(code), id);
   }
   for (const [id, shortCode] of choices.distinct ?? []) {
     const tdfp = tdByCode.get(shortCode);
@@ -595,7 +647,7 @@ export function planSync(input: SyncInput): SyncPlan {
       );
     if (input.links.some((link) => link.spoolease === id && link.tdfp === shortCode))
       throw new SyncPlanError(`#${id} is linked to ${shortCode}: --forget answers that`);
-    answers.give("distinct", distinctKey(code, canon(filamentId)), input.now);
+    answers.give("distinct", distinctKey(code, canon(filamentId)), id, input.now);
   }
   // One physical spool entered twice on one side (B8).
   const givenDuplicates = new Set<string>();
@@ -605,7 +657,10 @@ export function planSync(input: SyncInput): SyncPlan {
     const spools = [seById.get(extra), seById.get(kept)];
     const codes = [tdByCode.get(extra), tdByCode.get(kept)];
     let key: string;
+    // A pair of 3DFP spools is about no SpoolEase spool: --only refuses it.
+    let duplicateAbout = "";
     if (spools[0] && spools[1]) {
+      duplicateAbout = extra;
       const linked = input.links.find((link) => link.spoolease === extra);
       if (linked)
         throw new SyncPlanError(`#${extra} is linked to ${linked.tdfp}: --unlink ${extra} first`);
@@ -621,7 +676,7 @@ export function planSync(input: SyncInput): SyncPlan {
       throw new SyncPlanError(
         `--duplicate takes two SpoolEase spool ids or two 3DFP spool codes, not ${extra}=${kept}`,
       );
-    answers.give("duplicate", key, input.now);
+    answers.give("duplicate", key, duplicateAbout, input.now);
     givenDuplicates.add(key);
   }
   /** Each duplicate's extra record (its key) → the record it duplicates (id or short code) and its answer key. */
@@ -748,7 +803,7 @@ export function planSync(input: SyncInput): SyncPlan {
           grams: left === null ? null : Math.min(MAX_GRAMS, left),
           tag: spool.tagId || null,
         });
-        answers.give("used-up", tdfpKey(tdfp.shortCode), input.now);
+        answers.give("used-up", tdfpKey(tdfp.shortCode), spool.id, input.now);
         continue;
       }
       if (answering.take("forget", spool.id)) {
@@ -763,7 +818,7 @@ export function planSync(input: SyncInput): SyncPlan {
           patch: null,
         });
         if (code && filamentId !== null)
-          answers.give("distinct", distinctKey(code, canon(filamentId)), input.now);
+          answers.give("distinct", distinctKey(code, canon(filamentId)), spool.id, input.now);
         continue;
       }
       bySpool.set(spool.id, {
@@ -791,10 +846,10 @@ export function planSync(input: SyncInput): SyncPlan {
         tdfp.remainingGrams === 0
       ) {
         unlinked("used-up", tdfp.remainingGrams === 0 ? null : { remainingGrams: 0 });
-        answers.give("used-up", tdfpKey(tdfp.shortCode), input.now);
+        answers.give("used-up", tdfpKey(tdfp.shortCode), id, input.now);
       } else if (answering.take("keep", id)) {
         unlinked("spoolease-gone", null);
-        answers.give("keep", tdfpKey(tdfp.shortCode), input.now);
+        answers.give("keep", tdfpKey(tdfp.shortCode), id, input.now);
       } else if (answering.take("restore", id)) {
         unlinked("spoolease-gone", null);
       } else {
@@ -808,7 +863,7 @@ export function planSync(input: SyncInput): SyncPlan {
     if (reason === "asked") skipped.add(link.spoolease);
     // Deleted on 3DFP (C4): never added again on its own.
     if (reason === "tdfp-gone" && spool && !answering.take("restore", spool.id))
-      answers.give("deleted-on-3dfp", spoolKey(spool), input.now);
+      answers.give("deleted-on-3dfp", spoolKey(spool), spool.id, input.now);
   }
   for (const [id, code] of chosenLinks) {
     const spool = seById.get(id);
@@ -848,11 +903,11 @@ export function planSync(input: SyncInput): SyncPlan {
     }
     if (answers.has("deleted-on-3dfp", key)) {
       if (answering.take("restore", spool.id)) {
-        answers.drop("deleted-on-3dfp", key);
+        answers.drop("deleted-on-3dfp", key, spool.id);
         continue;
       }
       const local = answering.take("local", spool.id);
-      if (local) answers.give("local-only", key, input.now);
+      if (local) answers.give("local-only", key, spool.id, input.now);
       const grams = remainingGrams(spool);
       if (answers.has("local-only", key)) settled("local-only", local);
       else if (isUsedUp(grams, spool.labelWeight)) settled("deleted-on-3dfp");
@@ -909,10 +964,11 @@ export function planSync(input: SyncInput): SyncPlan {
         answers.give(
           "local-only",
           codeKey(code),
+          spool.id,
           input.now,
           named(spool).map((f) => f.id),
         );
-      else answers.give("local-only", spoolKey(spool), input.now);
+      else answers.give("local-only", spoolKey(spool), spool.id, input.now);
       settled(true);
       continue;
     }
@@ -920,7 +976,7 @@ export function planSync(input: SyncInput): SyncPlan {
     if (!local) continue;
     const seen = new Set(local.seen ?? []);
     if (clean(spool, named(spool)).some((f) => !seen.has(f.id)))
-      answers.drop("local-only", codeKey(code));
+      answers.drop("local-only", codeKey(code), spool.id);
     else settled(false);
   }
 
@@ -1039,14 +1095,24 @@ export function planSync(input: SyncInput): SyncPlan {
     )
       row.patch = { ...row.patch, externalId: null };
   answering.check();
-  const rows = [...dropped, ...spoolRows, ...tdfpOnly];
+  const planned = [...dropped, ...spoolRows, ...tdfpOnly];
+  // A plan of some spools keeps their rows; every other link stays as it was, every other answer too.
+  const rows = only ? planned.filter((row) => only.has(rowSpool(row) ?? "")) : planned;
+  const carried = only
+    ? planned.flatMap((row) => {
+        if (only.has(rowSpool(row) ?? "")) return [];
+        const link = rowLink(row);
+        return link ? [link] : [];
+      })
+    : [];
   return {
     rows,
     calls: planCalls(rows),
     changes: rows.filter(rowChanges).length,
-    answers: answers.list(),
+    answers: only ? answers.scoped(only) : answers.list(),
     filaments: [...filamentLinks.values()],
     brandAliases,
+    carried,
     now: input.now,
   };
 }
@@ -1223,7 +1289,7 @@ export async function applySync(
     settle(row, link, { row, ok: true, error: null, created: code });
   }
 
-  const links: SpoolLink[] = [];
+  const links: SpoolLink[] = [...plan.carried];
   const outcomes: RowOutcome[] = [];
   const filaments = new Map<string, FilamentLink>();
   // A pair stands even when its update failed; an add counts once 3DFP made the spool.
