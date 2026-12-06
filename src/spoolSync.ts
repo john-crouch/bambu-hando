@@ -915,6 +915,11 @@ export function planSync(input: SyncInput): SyncPlan {
     } else if (answers.has("local-only", key)) settled("local-only");
   }
 
+  // A 3DFP spool whose link this run drops is left for import: it may still name the SpoolEase spool (or a new record
+  // under its ID) until its clear goes through.
+  const unlinkedCodes = new Set(
+    dropped.flatMap((row) => (row.kind === "unlinked" ? [row.link.tdfp] : [])),
+  );
   // 3DFP spools answered used up, kept apart or duplicates are no SpoolEase spool's until a link names them.
   const answeredApart = (tdfp: TdfpSpool) =>
     answers.has("used-up", tdfpKey(tdfp.shortCode)) ||
@@ -928,6 +933,7 @@ export function planSync(input: SyncInput): SyncPlan {
     const named = input.tdfp.filter(
       (tdfp) =>
         !takenCodes.has(tdfp.shortCode) &&
+        !unlinkedCodes.has(tdfp.shortCode) &&
         !answeredApart(tdfp) &&
         !input.linkedElsewhere?.has(tdfp.shortCode) &&
         tdfp.externalId === externalIdFor(spool.id) &&
@@ -990,6 +996,7 @@ export function planSync(input: SyncInput): SyncPlan {
     const code = spool.slicerFilament;
     const linkedTo = linkedFilament(spool);
     const fitting = freeTdfp
+      .filter((tdfp) => !unlinkedCodes.has(tdfp.shortCode))
       .filter((tdfp) =>
         linkedTo !== undefined
           ? sameFilament(tdfp.filamentId, linkedTo)
@@ -1182,7 +1189,10 @@ export async function applySync(
   const keptOnFailure = (row: UpdateRow): SpoolLink | null =>
     row.kind === "linked"
       ? unsentLink(row)
-      : row.reason === "asked" || row.reason === "spoolease-gone" || row.reason === "used-up"
+      : row.reason === "asked" ||
+          row.reason === "spoolease-gone" ||
+          row.reason === "used-up" ||
+          row.reason === "forgotten"
         ? row.link
         : null;
   const pending = plan.rows.filter(

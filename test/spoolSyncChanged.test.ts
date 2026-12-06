@@ -175,6 +175,36 @@ describe("a linked pair whose filament changed (C5)", () => {
   });
 });
 
+describe("applying a forget whose ID clear fails", () => {
+  let server: FilamentProfilesServer;
+  let client: FilamentProfilesClient;
+
+  beforeEach(async () => {
+    server = await startFilamentProfilesServer();
+    server.spools = [serverSpool({ remaining_grams: 564, external_id: "spoolease:1" })];
+    server.replies["PATCH /api/v1/my/spools"] = { status: 500, body: { error: "boom" } };
+    const dir = await mkdtemp(join(tmpdir(), "bh-spool-forget-"));
+    client = new FilamentProfilesClient({
+      key: TEST_API_KEY,
+      base: server.url,
+      ledger: new QuotaLedger(join(dir, "quota.json"), "acct1"),
+    });
+  });
+
+  afterEach(async () => {
+    await server.close();
+  });
+
+  it("keeps the link, so the next sync asks again instead of relinking by the ID", async () => {
+    const result = await applySync(
+      plan({ spoolease: [sePool({ slicerFilament: "P9" })], choices: { forget: new Set(["1"]) } }),
+      client,
+    );
+    expect(result.outcomes).toMatchObject([{ ok: false }]);
+    expect(result.links).toEqual([pair]);
+  });
+});
+
 describe("applying a replacement", () => {
   let server: FilamentProfilesServer;
   let client: FilamentProfilesClient;

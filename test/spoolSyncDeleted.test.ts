@@ -233,6 +233,20 @@ describe("SpoolEase reusing a deleted spool's ID (C7)", () => {
   });
 });
 
+describe("a link dropped this run", () => {
+  it("leaves its 3DFP spool for import, never relinked by the ID it keeps (--restore on a reused ID)", () => {
+    const old = link({ fingerprint: print({ addedTime: 100, spooleaseGrams: 400 }) });
+    const result = plan({
+      spoolease: [sePool({ addedTime: 200 })],
+      tdfp: [tdSpool({ externalId: "spoolease:1" })],
+      links: [old],
+      filamentsFor: () => [],
+      choices: { restore: new Set(["1"]) },
+    });
+    expect(kinds(result.rows)).toEqual(["unlinked", "suggest", "tdfp-only"]);
+  });
+});
+
 describe("answers that fit no question", () => {
   it("are refused, naming the flag", () => {
     expect(() => plan({ choices: { usedUp: new Set(["1"]) } })).toThrow(
