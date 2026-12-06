@@ -74,6 +74,14 @@ Options:
   --link <id>=<code>         Link SpoolEase spool <id> to 3DFP spool <code> (repeatable)
   --add <id>=<filament>      Add SpoolEase spool <id> to 3DFP as filament <filament> (repeatable)
   --unlink <id>              Forget SpoolEase spool <id>'s link (repeatable)
+
+Answers to the plan's questions (each repeatable, each named on its question):
+  --used-up <id>             Spool <id>, deleted in SpoolEase, was used up: 3DFP's goes to 0 g
+  --keep <id>                Spool <id>, deleted in SpoolEase: keep 3DFP's as it is, unlinked
+  --restore <id>             Bring back what was deleted: add spool <id> to 3DFP again, or
+                             unlink a spool deleted in SpoolEase by mistake, to import it back
+  --local <id>               Keep spool <id>, deleted on 3DFP, on SpoolEase only
+
   --refresh                  Fetch the whole 3DFP spool list, even when the last one is under an hour old
   --spoolease-host <host>    Console host or IP (env: SPOOLEASE_HOST)
   --spoolease-security-key <key>
@@ -92,6 +100,10 @@ const OPTIONS = {
   link: { type: "string", multiple: true },
   add: { type: "string", multiple: true },
   unlink: { type: "string", multiple: true },
+  "used-up": { type: "string", multiple: true },
+  keep: { type: "string", multiple: true },
+  restore: { type: "string", multiple: true },
+  local: { type: "string", multiple: true },
   refresh: { type: "boolean", default: false },
   "spoolease-host": { type: "string" },
   "spoolease-security-key": { type: "string" },
@@ -132,13 +144,29 @@ function parsePairs(values: string[], option: string, value: RegExp): Map<string
   return pairs;
 }
 
-function parseChoices(values: { link: string[]; add: string[]; unlink: string[] }): SyncChoices {
+/** The SpoolEase ids an id-only option was given. */
+function ids(values: string[] | undefined, option: string): Set<string> {
+  for (const id of values ?? [])
+    if (!/^\S+$/.test(id)) throw new SyncUsageError(`--${option} takes a SpoolEase spool id`);
+  return new Set(values ?? []);
+}
+
+function parseChoices(values: SyncValues): SyncChoices {
   const add = new Map(
-    [...parsePairs(values.add, "add", /^\d+$/)].map(([id, filament]) => [id, Number(filament)]),
+    [...parsePairs(values.add ?? [], "add", /^\d+$/)].map(([id, filament]) => [
+      id,
+      Number(filament),
+    ]),
   );
-  for (const id of values.unlink)
-    if (!/^\S+$/.test(id)) throw new SyncUsageError("--unlink takes a SpoolEase spool id");
-  return { link: parsePairs(values.link, "link", /^\S+$/), add, unlink: new Set(values.unlink) };
+  return {
+    link: parsePairs(values.link ?? [], "link", /^\S+$/),
+    add,
+    unlink: ids(values.unlink, "unlink"),
+    usedUp: ids(values["used-up"], "used-up"),
+    keep: ids(values.keep, "keep"),
+    restore: ids(values.restore, "restore"),
+    local: ids(values.local, "local"),
+  };
 }
 
 const seName = (spool: SpoolRecord): string =>
@@ -158,6 +186,7 @@ function weightText(weight: WeightVerdict, tdfp: TdfpSpool, left: number | null)
 
 const LABEL = 10;
 const labelled = (label: string, text: string): string => `${label.padEnd(LABEL)}${text}`;
+const indented = (text: string): string => " ".repeat(LABEL) + text;
 
 function rowLines(row: SyncRow): string[] {
   if (row.kind === "linked") {
@@ -210,9 +239,49 @@ function rowLines(row: SyncRow): string[] {
       replaced: "replaced by --link",
       "spoolease-gone": `SpoolEase has no spool #${row.link.spoolease} any more`,
       "tdfp-gone": `3DFilamentProfiles has no spool ${row.link.tdfp} any more`,
+      "used-up": `SpoolEase has no spool #${row.link.spoolease} any more, used up`,
     }[row.reason];
-    const cleared = row.patch ? "; SpoolEase ID cleared on 3DFP" : "";
+    const written = [
+      row.patch?.remainingGrams === 0 ? "set to 0 g on 3DFP" : null,
+      row.patch?.externalId === null ? "SpoolEase ID cleared on 3DFP" : null,
+    ].filter(Boolean);
+    const cleared = written.length ? `; ${written.join(", ")}` : "";
     return [labelled("Unlink", `#${row.link.spoolease} ↔ ${row.link.tdfp}: ${why}${cleared}`)];
+  }
+  if (row.kind === "spoolease-deleted") {
+    const id = row.link.spoolease;
+    const what = row.reused
+      ? `SpoolEase's #${id} is another spool now`
+      : `SpoolEase has no spool #${id} any more`;
+    const left =
+      row.grams === null ? "how much was left is unknown" : `${row.grams} g left at the last sync`;
+    return [
+      labelled("Choose", `#${id} ↔ ${row.tdfp.shortCode} ${tdName(row.tdfp)}: ${what} (${left})`),
+      indented(
+        `--used-up ${id}: used up or given away (3DFP set to 0 g); --restore ${id}: deleted by mistake (then \`bambu-hando 3dfp import ${row.tdfp.shortCode}\`); --keep ${id}: keep 3DFP's as it is`,
+      ),
+    ];
+  }
+  if (row.kind === "tdfp-deleted") {
+    const id = row.spool.id;
+    const left = row.grams === null ? "" : `, with ${row.grams} g left here`;
+    return [
+      labelled("Choose", `${se(row.spool)}: its 3DFP spool was deleted${left}`),
+      indented(`--restore ${id}: add it to 3DFP again; --local ${id}: keep it on SpoolEase only`),
+    ];
+  }
+  if (row.kind === "settled") {
+    const spool = row.spool ? se(row.spool) : "";
+    const why = {
+      "local-only": ["Local", "kept off 3DFP, as answered"],
+      "deleted-on-3dfp": ["Local", "deleted on 3DFP, used up"],
+      duplicate: ["Duplicate", "a duplicate, as answered"],
+      held: [
+        "Waiting",
+        "a new spool under a linked spool's ID: answer the question about the old one first",
+      ],
+    }[row.why];
+    return [labelled(why[0] ?? "", `${spool}: ${why[1]}`)];
   }
   if (row.kind === "ambiguous") {
     const codes = row.candidates.map((c) => c.shortCode).join(", ");
@@ -280,11 +349,7 @@ async function run(argv: string[], io: SyncIo): Promise<number> {
   // Not quoted: a pasted key without its prefix would be printed back.
   if (positionals.length > 0)
     throw new SyncUsageError("sync takes options only, no other arguments");
-  const choices = parseChoices({
-    link: values.link ?? [],
-    add: values.add ?? [],
-    unlink: values.unlink ?? [],
-  });
+  const choices = parseChoices(values);
   let settings: ConsoleSettings;
   try {
     settings = await consoleSettings(values);
@@ -333,6 +398,7 @@ async function planAndApply(
     saveBook(linksPath(), api.account, connection.host, {
       links: applied.links,
       filaments: recordFilamentLinks(book.filaments, applied.filaments),
+      answers: plan.answers,
     });
 
   const catalog = FilamentCatalog.open();
@@ -342,6 +408,7 @@ async function planAndApply(
       spoolease: seSpools,
       tdfp: listed.spools,
       links: book.links,
+      answers: book.answers,
       choices,
       filamentsFor: (spool) =>
         catalog.search({ words: `${spool.brand} ${spool.material}` }, CATALOG_LOOKUP),

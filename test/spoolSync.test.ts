@@ -415,10 +415,12 @@ describe("planSync", () => {
       });
       expect(asked.calls).toBe(1);
 
+      // Deleted in SpoolEase with filament left: kept on 3DFP as it is, when answered so.
       const gone = plan({
         spoolease: [],
         links: [link()],
         tdfp: [tdSpool({ externalId: "spoolease:1" })],
+        choices: { keep: new Set(["1"]) },
       });
       expect(gone.rows[0]).toMatchObject({ reason: "spoolease-gone", patch: { externalId: null } });
 
@@ -426,6 +428,7 @@ describe("planSync", () => {
         spoolease: [],
         links: [link()],
         tdfp: [tdSpool({ externalId: "inventree-42" })],
+        choices: { keep: new Set(["1"]) },
       });
       expect(elsewhere.rows[0]).toMatchObject({ kind: "unlinked", patch: null });
     });

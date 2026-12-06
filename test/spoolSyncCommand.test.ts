@@ -429,6 +429,74 @@ describe("bambu-hando 3dfp sync", () => {
     expect(await savedLinks()).toEqual([]);
   });
 
+  it("never adds back a spool deleted on 3DFP, asking while filament is left until answered", async () => {
+    await sync("--yes");
+    tdfp.spools = [];
+    const first = await sync("--yes", "--refresh");
+    expect(first.stdout).toContain(
+      [
+        "Unlink    #1 ↔ ABC123: 3DFilamentProfiles has no spool ABC123 any more",
+        "Choose    #1 Sunlu PETG 2.0 Vivid Yellow: its 3DFP spool was deleted, with 564 g left here",
+        "          --restore 1: add it to 3DFP again; --local 1: keep it on SpoolEase only",
+      ].join("\n"),
+    );
+    const before = writes().length;
+    const again = await sync("--yes", "--refresh");
+    expect(again.stdout).toContain("its 3DFP spool was deleted, with 564 g left here");
+    expect(again.stdout).toMatch(/\nNothing to change\.\n$/);
+    expect(writes()).toHaveLength(before);
+
+    const local = await sync("--yes", "--local", "1");
+    expect(local.stdout).toContain(
+      "Local     #1 Sunlu PETG 2.0 Vivid Yellow: kept off 3DFP, as answered",
+    );
+    expect(local.stdout).toContain("Done: 1 change applied (0 API calls");
+    expect((await savedBook()).answers).toEqual([
+      { kind: "deleted-on-3dfp", key: "spool:1@", at: "2026-11-15T13:00:00.000Z" },
+      { kind: "local-only", key: "spool:1@", at: "2026-11-15T13:00:00.000Z" },
+    ]);
+    expect(writes()).toHaveLength(before);
+  });
+
+  it("asks about a spool deleted in SpoolEase, keeping its link, and sets 3DFP's to 0 g once used up", async () => {
+    await sync("--yes");
+    spoolease.spools = [];
+    const asked = await sync("--yes");
+    expect(asked.stdout).toContain(
+      [
+        "Choose    #1 ↔ ABC123 Sunlu PETG Vivid Yellow: SpoolEase has no spool #1 any more (564 g left at the last sync)",
+        "          --used-up 1: used up or given away (3DFP set to 0 g); --restore 1: deleted by mistake (then `bambu-hando 3dfp import ABC123`); --keep 1: keep 3DFP's as it is",
+      ].join("\n"),
+    );
+    expect(await savedLinks()).toMatchObject([{ spoolease: "1", tdfp: "ABC123" }]);
+
+    const before = writes().length;
+    const { stdout } = await sync("--yes", "--used-up", "1");
+    expect(stdout).toContain(
+      "Unlink    #1 ↔ ABC123: SpoolEase has no spool #1 any more, used up; set to 0 g on 3DFP, SpoolEase ID cleared on 3DFP",
+    );
+    expect(writes().slice(before)).toEqual([
+      [
+        "PATCH",
+        "/api/v1/my/spools",
+        [{ short_code: "ABC123", remaining_grams: 0, external_id: null }],
+      ],
+    ]);
+    expect(await savedLinks()).toEqual([]);
+    expect((await savedBook()).answers).toEqual([
+      { kind: "used-up", key: "tdfp:ABC123", at: "2026-11-15T13:00:00.000Z" },
+    ]);
+    const after = await sync("--yes", "--refresh");
+    expect(after.stdout).not.toContain("ABC123");
+  });
+
+  it("refuses an answer no question asks for", async () => {
+    expect(await sync("--dry-run", "--used-up", "1")).toMatchObject({
+      code: 2,
+      stderr: "bambu-hando: error: #1 has no question that --used-up answers\n",
+    });
+  });
+
   it("stops before sending anything when the quota can't cover the plan", async () => {
     tdfp.quota.remaining = 1;
     const { code, stderr } = await sync("--yes");
