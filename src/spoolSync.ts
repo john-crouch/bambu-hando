@@ -13,6 +13,13 @@ import {
   type TdfpFilament,
   type TdfpSpool,
 } from "./filamentProfiles.js";
+import {
+  type Evidence,
+  type PairingFacts,
+  pairAnyWay,
+  pairByEvidence,
+  tdfpTag,
+} from "./spoolEvidence.js";
 import type { SpoolRecord } from "./spoolease.js";
 import { remainingGrams } from "./spoolInventory.js";
 import {
@@ -23,6 +30,7 @@ import {
   externalIdIsOurs,
   type FilamentLink,
   knownFilament,
+  type LocationMapping,
   recordFilamentLinks,
   type SpoolFingerprint,
   type SpoolLink,
@@ -186,6 +194,8 @@ export type SyncRow =
   | {
       kind: "linked";
       how: LinkHow;
+      /** What told a matched pair apart from other spools of its filament; absent when it was the only fit. */
+      evidence?: Evidence | "any";
       spool: SpoolRecord;
       tdfp: TdfpSpool;
       before: SpoolLink | null;
@@ -313,6 +323,11 @@ export interface SyncPlan {
   brandAliases: BrandAlias[];
   /** Links of the spools a plan of some spools (`only`) leaves out, kept exactly as they were. */
   carried: SpoolLink[];
+  /**
+   * 3DFP spools whose tag, read one by one (a call each), could tell apart the spools still asked about: candidates
+   * of a SpoolEase spool with a tag, while theirs is unknown.
+   */
+  tagReads: string[];
   /** When it was planned: new links are dated with it. */
   now: Date;
 }
@@ -320,6 +335,8 @@ export interface SyncPlan {
 export interface SyncChoices {
   /** SpoolEase id → 3DFP short code. */
   link?: Map<string, string>;
+  /** SpoolEase ids whose group of one filament's spools, too close to tell apart, is paired any way (B2). */
+  pairAny?: Set<string>;
   /** SpoolEase id → 3DFP filament id. */
   add?: Map<string, number>;
   /** SpoolEase ids. */
@@ -379,6 +396,10 @@ export interface SyncInput {
   filamentById?: (id: number) => TdfpFilament | null;
   /** 3DFP spools linked to another console's spools: never linked here by the SpoolEase ID they keep. */
   linkedElsewhere?: ReadonlySet<string>;
+  /** 3DFP spools' tags as read one by one (null: none), to tell spools of one filament apart. */
+  tags?: ReadonlyMap<string, string | null>;
+  /** The book's location map: SpoolEase assigned location → 3DFP saved location. */
+  locations?: readonly LocationMapping[];
   now: Date;
 }
 
@@ -433,6 +454,7 @@ function linkedRow(
   before: SpoolLink | null,
   how: LinkHow,
   now: Date,
+  evidence: Evidence | "any" | null = null,
 ): SyncRow {
   const left = remainingGrams(spool);
   const weight = weightVerdict(before?.agreed ?? null, left, tdfp.remainingGrams);
@@ -466,6 +488,7 @@ function linkedRow(
   return {
     kind: "linked",
     how,
+    ...(evidence ? { evidence } : {}),
     spool,
     tdfp,
     before,
@@ -530,6 +553,7 @@ const ANSWER_FLAGS = {
   local: "local",
   replace: "replace",
   forget: "forget",
+  pairAny: "pair-any",
 } as const satisfies Partial<Record<keyof SyncChoices, string>>;
 
 /**
@@ -1045,24 +1069,54 @@ export function planSync(input: SyncInput): SyncPlan {
     );
     variantSpools.set(spool.id, variants);
   }
-  const wanted = new Map<string, number>();
-  for (const candidates of fits.values())
-    for (const tdfp of candidates)
-      wanted.set(tdfp.shortCode, (wanted.get(tdfp.shortCode) ?? 0) + 1);
-  const claimed = new Set<string>();
+  // Several spools of one filament are paired by what tells them apart; --pair-any pairs the rest of a group (B2).
+  const facts: PairingFacts = { tags: input.tags ?? new Map(), locations: input.locations ?? [] };
+  const pairings = pairByEvidence(open, fits, facts);
+  const unpaired = () => {
+    const paired = new Set([...pairings.values()].map((pair) => pair.tdfp.shortCode));
+    return new Map(
+      open
+        .filter((spool) => !pairings.has(spool.id))
+        .map((spool) => [
+          spool.id,
+          (fits.get(spool.id) ?? []).filter((tdfp) => !paired.has(tdfp.shortCode)),
+        ]),
+    );
+  };
+  for (const id of choices.pairAny ?? []) {
+    const rest = unpaired();
+    if (!rest.get(id)?.length) continue;
+    answering.take("pairAny", id);
+    // The spools linked to this one through a 3DFP spool they both fit.
+    const group = new Set([id]);
+    for (let grown = true; grown; ) {
+      grown = false;
+      const codes = new Set(
+        [...group].flatMap((member) => (rest.get(member) ?? []).map((t) => t.shortCode)),
+      );
+      for (const [other, candidates] of rest)
+        if (!group.has(other) && candidates.some((t) => codes.has(t.shortCode))) {
+          group.add(other);
+          grown = true;
+        }
+    }
+    const members = open.filter((spool) => group.has(spool.id));
+    for (const [member, pair] of pairAnyWay(members, rest)) pairings.set(member, pair);
+  }
+  const rest = unpaired();
+  const claimed = new Set([...pairings.values()].map((pair) => pair.tdfp.shortCode));
   for (const spool of open) {
-    const candidates = fits.get(spool.id) ?? [];
-    const only = candidates[0];
+    const pairing = pairings.get(spool.id);
+    const candidates = rest.get(spool.id) ?? [];
     const linkedTo = linkedFilament(spool);
-    if (candidates.length === 1 && only && wanted.get(only.shortCode) === 1) {
-      bySpool.set(spool.id, linkedRow(spool, only, null, "matched", input.now));
-      claimed.add(only.shortCode);
+    if (pairing) {
+      bySpool.set(spool.id, linkedRow(spool, pairing.tdfp, null, "matched", input.now, pairing.by));
     } else if (candidates.length > 0) {
       const rivals = open
         .filter(
           (other) =>
             other.id !== spool.id &&
-            (fits.get(other.id) ?? []).some((tdfp) => candidates.includes(tdfp)),
+            (rest.get(other.id) ?? []).some((tdfp) => candidates.includes(tdfp)),
         )
         .map((other) => other.id);
       bySpool.set(spool.id, { kind: "ambiguous", spool, candidates, rivals });
@@ -1160,6 +1214,17 @@ export function planSync(input: SyncInput): SyncPlan {
     filaments: [...filamentLinks.values()],
     brandAliases,
     carried,
+    tagReads: [
+      ...new Set(
+        rows.flatMap((row) =>
+          row.kind === "ambiguous" && row.spool.tagId
+            ? row.candidates
+                .filter((tdfp) => tdfpTag(tdfp, facts) === undefined)
+                .map((tdfp) => tdfp.shortCode)
+            : [],
+        ),
+      ),
+    ].sort(),
     now: input.now,
   };
 }

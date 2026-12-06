@@ -67,6 +67,26 @@ The four wrong results of the probe become right, and remembered answers start t
 - Tests: pairs separated by each kind of evidence, pairs too close to call, a used-up quota leaving
   them asked rather than guessed.
 
+### Phase 3 as built
+
+- `spoolEvidence.ts` pairs spools of one filament: the only fit either way, else the strongest evidence that
+  picks each side for the other (tag, assigned location through the location map or the same name, weight
+  by more than `WEIGHT_MARGIN_G`, the added day and purchase day by at least `DATE_MARGIN_DAYS` = 2, a day
+  either way being a time zone's), repeated until nothing more pairs. A value unknown on either side never
+  decides. `external_id` stays first, as the "recorded" pass before matching.
+- Uneven counts take the same evidence: the spool it picks is linked, and the rest are added or offered
+  for import, as one `--link` does.
+- `SpoolRecord.assignedLocation` came forward from Phase 4: location evidence needs where a spool belongs,
+  never where it is now.
+- Tags: the planner names the candidates of a still-asked spool with a tag whose 3DFP tag is unknown
+  (`plan.tagReads`); the command reads them (at most `MAX_TAG_READS` = 25 a run, dry runs included, since
+  the plan shown depends on them), keeps each until its spool's `updated_at` changes, and plans again.
+  The quota stops the reads like any call and leaves the spools asked. `spool_properties.bambu_tag_uid`
+  counts as a tag without a call (inferred).
+- `--pair-any <id>` pairs the spool's whole group (the spools linked through 3DFP spools they both fit)
+  any way, the closest weights first. Nothing is remembered: the links are the answer.
+- The asked row shows the evidence: each side's grams, location and dates.
+
 ## Phase 4: location and notes
 
 - `SpoolRecord` keeps assigned and actual locations apart (today `location` merges them).

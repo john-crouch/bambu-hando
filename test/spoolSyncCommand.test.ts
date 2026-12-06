@@ -677,6 +677,80 @@ describe("bambu-hando 3dfp sync", () => {
     expect(await savedLinks()).toMatchObject([linked[0], { spoolease: "2", tdfp: "NEW001" }]);
   });
 
+  describe("several spools of one filament", () => {
+    const twins = () => {
+      spoolease.spools = [
+        seSpool({ id: "1", tag_id: "04AA00000000AA" }),
+        seSpool({ id: "2", tag_id: "04BB00000000BB" }),
+      ];
+      tdfp.spools = [
+        serverSpool({ short_code: "ABC123", remaining_grams: 564, bambu_tag_id: "04BB00000000BB" }),
+        serverSpool({ short_code: "DEF456", remaining_grams: 564, bambu_tag_id: "04AA00000000AA" }),
+      ];
+    };
+    const tagReads = () =>
+      tdfp.requests.filter((r) => r.method === "GET" && /^\/api\/v1\/my\/spools\/./.test(r.path));
+
+    it("reads the 3DFP tags nothing else could stand in for, once, and pairs by them", async () => {
+      twins();
+      const { code, stdout } = await sync("--dry-run");
+      expect(code).toBe(0);
+      expect(stdout).toContain(
+        "Read the tags of 2 3DFP spools to tell them apart (2 API calls).\n",
+      );
+      expect(stdout).toContain(
+        "Link      #1 Sunlu PETG 2.0 Vivid Yellow ↔ DEF456 Sunlu PETG Vivid Yellow (same tag)",
+      );
+      expect(stdout).toContain(
+        "Link      #2 Sunlu PETG 2.0 Vivid Yellow ↔ ABC123 Sunlu PETG Vivid Yellow (same tag)",
+      );
+      expect(tagReads().map((r) => r.path)).toEqual([
+        "/api/v1/my/spools/ABC123",
+        "/api/v1/my/spools/DEF456",
+      ]);
+      const again = await sync("--dry-run");
+      expect(again.stdout).not.toContain("Read the tags");
+      expect(again.stdout).toContain("(same tag)");
+      expect(tagReads()).toHaveLength(2);
+    });
+
+    it("leaves them asked, never guessed, when the quota can't cover the reads", async () => {
+      twins();
+      tdfp.quota.remaining = 1;
+      const { code, stdout } = await sync("--yes");
+      expect(code).toBe(0);
+      expect(stdout).toContain(
+        "Tags not read: the monthly 3DFilamentProfiles API quota is used up until 2026-12-01 00:00 UTC. The spools below stay asked.\n",
+      );
+      expect(stdout).toContain("Choose    #1 Sunlu PETG 2.0 Vivid Yellow: several 3DFP spools fit");
+      expect(tagReads()).toEqual([]);
+      expect(writes()).toEqual([]);
+    });
+
+    it("shows what tells them apart, and pairs them any way with --pair-any", async () => {
+      spoolease.spools = [
+        seSpool({ id: "1", tag_id: "", assigned_location: "Shelf" }),
+        seSpool({ id: "2", tag_id: "", weight_current: "755" }),
+      ];
+      tdfp.spools = [
+        serverSpool({ short_code: "ABC123", remaining_grams: 564, location: "Shelf" }),
+        serverSpool({ short_code: "DEF456", remaining_grams: 565, location: "Shelf" }),
+      ];
+      const asked = await sync("--dry-run");
+      expect(asked.stdout).toContain(
+        "          #1: 564 g, belongs on Shelf; ABC123: 564 g, on Shelf; DEF456: 565 g, on Shelf\n",
+      );
+      expect(asked.stdout).toContain("--pair-any 1 pairs them any way");
+      const { code, stdout } = await sync("--yes", "--pair-any", "1");
+      expect(code).toBe(0);
+      expect(stdout).toContain("↔ ABC123 Sunlu PETG Vivid Yellow (paired any way, as answered)");
+      expect((await savedLinks()).map((l: { tdfp: string }) => l.tdfp).sort()).toEqual([
+        "ABC123",
+        "DEF456",
+      ]);
+    });
+  });
+
   it("refuses an answer no question asks for", async () => {
     expect(await sync("--dry-run", "--used-up", "1")).toMatchObject({
       code: 2,

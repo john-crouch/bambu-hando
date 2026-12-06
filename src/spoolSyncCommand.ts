@@ -16,6 +16,7 @@ import {
 } from "./filamentProfilesConnect.js";
 import { tildePath } from "./paths.js";
 import { holdsSecret, InvalidSecretError, KEY_ARGUMENT_ERROR } from "./secrets.js";
+import type { Evidence } from "./spoolEvidence.js";
 import { SpoolEaseClient, type SpoolEaseConnection, type SpoolRecord } from "./spoolease.js";
 import {
   type ConsoleSettings,
@@ -37,6 +38,7 @@ import {
 } from "./spoolSync.js";
 import { checkKey, KeyCheckError } from "./sync.js";
 import { SyncLockedError, withSyncLock } from "./syncLock.js";
+import { cachedTags, readTags } from "./tdfpTags.js";
 
 export interface SyncIo {
   stdout: (text: string) => void;
@@ -90,6 +92,8 @@ Answers to the plan's questions (each repeatable, each named on its question):
                              SpoolEase only; one not on 3DFP keeps its custom filament
                              (every spool of its CSV code) off 3DFP, until the catalog
                              has another filament that fits it
+  --pair-any <id>            Spool <id> and the others of its filament nothing tells apart:
+                             pair them any way, the closest weights first
   --distinct <id>=<code>     Spool <id>'s custom filament isn't 3DFP spool <code>'s filament
   --same <id>=<filament>     Spool <id>'s custom filament is 3DFP filament <filament>
   --duplicate <copy>=<kept>  One spool entered twice on one side: two SpoolEase ids, or
@@ -121,6 +125,7 @@ const OPTIONS = {
   local: { type: "string", multiple: true },
   replace: { type: "string", multiple: true },
   forget: { type: "string", multiple: true },
+  "pair-any": { type: "string", multiple: true },
   distinct: { type: "string", multiple: true },
   same: { type: "string", multiple: true },
   duplicate: { type: "string", multiple: true },
@@ -230,6 +235,7 @@ function parseChoices(values: SyncValues): SyncChoices {
     local: ids(values.local, "local"),
     replace: ids(values.replace, "replace"),
     forget: ids(values.forget, "forget"),
+    pairAny: ids(values["pair-any"], "pair-any"),
   };
 }
 
@@ -252,6 +258,38 @@ const LABEL = 10;
 const labelled = (label: string, text: string): string => `${label.padEnd(LABEL)}${text}`;
 const indented = (text: string): string => " ".repeat(LABEL) + text;
 
+/** Why a pair of several spools of one filament was made. */
+const EVIDENCE_WHY: Record<Evidence | "any", string> = {
+  tag: "same tag",
+  location: "same location",
+  weight: "closest weight",
+  date: "added closest to its purchase date",
+  any: "paired any way, as answered",
+};
+
+const day = (seconds: number): string => new Date(seconds * 1000).toISOString().slice(0, 10);
+
+/** What could tell a spool and the 3DFP spools that fit it apart: weights, locations, dates. */
+function evidenceLine(spool: SpoolRecord, candidates: readonly TdfpSpool[]): string {
+  const grams = remainingGrams(spool);
+  const own = [
+    grams === null ? "weight unknown" : `${grams} g`,
+    spool.assignedLocation ? `belongs on ${spool.assignedLocation}` : null,
+    spool.addedTime !== null ? `added ${day(spool.addedTime)}` : null,
+  ];
+  const theirs = candidates.map((tdfp) => {
+    const bought = tdfp.spoolProperties?.purchase_date;
+    return `${tdfp.shortCode}: ${[
+      `${tdfp.remainingGrams} g`,
+      tdfp.location ? `on ${tdfp.location}` : null,
+      typeof bought === "string" && bought ? `bought ${bought.slice(0, 10)}` : null,
+    ]
+      .filter(Boolean)
+      .join(", ")}`;
+  });
+  return [`#${spool.id}: ${own.filter(Boolean).join(", ")}`, ...theirs].join("; ");
+}
+
 function rowLines(row: SyncRow): string[] {
   if (row.kind === "linked") {
     const left = remainingGrams(row.spool);
@@ -267,7 +305,9 @@ function rowLines(row: SyncRow): string[] {
           ? "as asked"
           : row.how === "recorded"
             ? "3DFP keeps its SpoolEase ID"
-            : "same brand, material and color";
+            : row.evidence
+              ? EVIDENCE_WHY[row.evidence]
+              : "same brand, material and color";
       return [
         labelled("Link", `${se(row.spool)} ↔ ${row.tdfp.shortCode} ${tdName(row.tdfp)} (${why})`),
         " ".repeat(LABEL) + [weight, tag].filter(Boolean).join("; "),
@@ -416,6 +456,7 @@ function rowLines(row: SyncRow): string[] {
         indented(
           `or --distinct ${id}=${only} if ${only} is another filament (a different formula, say); --duplicate ${row.rivals[0]}=${id} if ${row.rivals[0] ? `#${row.rivals[0]}` : ""} is this spool entered twice`,
         ),
+        indented(evidenceLine(row.spool, row.candidates)),
       ];
     const others = row.rivals.length ? ` (and ${rivals})` : "";
     const after = row.rivals.length ? "" : "; the others are then offered to import";
@@ -425,8 +466,9 @@ function rowLines(row: SyncRow): string[] {
         `${se(row.spool)}: several 3DFP spools fit (${codes})${others}: pick one with --link ${id}=<code>${after}`,
       ),
       indented(
-        `or --distinct ${id}=<code> for one that's another filament (a different formula, say); --duplicate <code>=<code> for a spool entered twice on 3DFP`,
+        `or --distinct ${id}=<code> for one that's another filament (a different formula, say); --duplicate <code>=<code> for a spool entered twice on 3DFP${row.rivals.length ? `; --pair-any ${id} pairs them any way` : ""}`,
       ),
+      indented(evidenceLine(row.spool, row.candidates)),
     ];
   }
   if (row.kind === "variant") {
@@ -569,23 +611,47 @@ async function planAndApply(
     });
 
   const catalog = FilamentCatalog.open();
-  let plan: SyncPlan;
-  try {
-    plan = planSync({
+  const now = new Date();
+  const tags = await cachedTags(api.account, listed.spools);
+  const planWith = () =>
+    planSync({
       spoolease: seSpools,
       tdfp: listed.spools,
       links: book.links,
       answers: book.answers,
       filaments: book.filaments,
       brandAliases: book.brandAliases,
+      locations: book.locations,
+      tags,
       choices,
       filamentsFor: (spool) =>
         catalog.search({ words: `${spool.brand} ${spool.material}` }, CATALOG_LOOKUP),
       filamentById: (id) => catalog.get(id)?.filament ?? null,
       canonicalFilament: (id) => catalog.get(id)?.filament.id ?? id,
       linkedElsewhere,
-      now: new Date(),
+      now,
     });
+  let plan: SyncPlan;
+  // Spools of one filament nothing else tells apart: their 3DFP tags are read (a call each), then planned again (A2).
+  const tagNotes: string[] = [];
+  try {
+    plan = planWith();
+    if (plan.tagReads.length) {
+      const reads = await readTags(api.client, plan.tagReads, {
+        account: api.account,
+        spools: listed.spools,
+      });
+      for (const [code, tag] of reads.tags) tags.set(code, tag);
+      if (reads.read) {
+        const failed = reads.failed ? `, ${reads.failed} failed` : "";
+        tagNotes.push(
+          `Read the tags of ${plural(reads.read, "3DFP spool")} to tell them apart (${plural(reads.read, "API call")}${failed}).`,
+        );
+      }
+      if (reads.stopped)
+        tagNotes.push(`Tags not read: ${reads.stopped}. The spools below stay asked.`);
+      if (reads.tags.size) plan = planWith();
+    }
   } finally {
     catalog.close();
   }
@@ -596,6 +662,7 @@ async function planAndApply(
   io.stdout(
     `Spool sync: SpoolEase ${connection.host} (${plural(seSpools.length, "spool")}) · 3DFilamentProfiles (${plural(listed.spools.length, "spool")}, ${fetched})\n\n`,
   );
+  if (tagNotes.length) io.stdout(`${tagNotes.join("\n")}\n\n`);
   if (choices.only) {
     const spools = [...choices.only].map((id) => `#${id}`).join(", ");
     io.stdout(`Only ${spools}: every other spool is left as it is.\n\n`);
