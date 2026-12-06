@@ -84,6 +84,8 @@ Answers to the plan's questions (each repeatable, each named on its question):
                              has another filament that fits it
   --distinct <id>=<code>     Spool <id>'s custom filament isn't 3DFP spool <code>'s filament
   --same <id>=<filament>     Spool <id>'s custom filament is 3DFP filament <filament>
+  --duplicate <copy>=<kept>  One spool entered twice on one side: two SpoolEase ids, or
+                             two 3DFP codes; <copy> is left alone, to delete by hand
   --note <id>=<text>         Notes for the 3DFP spool <id> is added as (with --add)
 
   --refresh                  Fetch the whole 3DFP spool list, even when the last one is under an hour old
@@ -112,6 +114,7 @@ const OPTIONS = {
   forget: { type: "string", multiple: true },
   distinct: { type: "string", multiple: true },
   same: { type: "string", multiple: true },
+  duplicate: { type: "string", multiple: true },
   note: { type: "string", multiple: true },
   refresh: { type: "boolean", default: false },
   "spoolease-host": { type: "string" },
@@ -180,6 +183,18 @@ function parseNotes(values: string[]): Map<string, string> {
   return notes;
 }
 
+/** --duplicate's `<copy>=<kept>`: which side they're on, the planner tells. */
+function parseDuplicates(values: string[]): Map<string, string> {
+  const pairs = new Map<string, string>();
+  for (const text of values) {
+    const [copy, kept, more] = text.split("=");
+    if (more !== undefined || !copy || !kept || !/^\S+$/.test(copy) || !/^\S+$/.test(kept))
+      throw new SyncUsageError(`--duplicate takes <copy>=<kept>, not "${text}"`);
+    pairs.set(copy, kept);
+  }
+  return pairs;
+}
+
 const numbered = (pairs: Map<string, string>): Map<string, number> =>
   new Map([...pairs].map(([id, number]) => [id, Number(number)]));
 
@@ -197,6 +212,7 @@ function parseChoices(values: SyncValues): SyncChoices {
     distinct: parsePairs(values.distinct ?? [], "distinct", /^\S+$/),
     same: numbered(parsePairs(values.same ?? [], "same", /^\d+$/)),
     notes: parseNotes(values.note ?? []),
+    duplicate: parseDuplicates(values.duplicate ?? []),
     unlink: ids(values.unlink, "unlink"),
     usedUp: ids(values["used-up"], "used-up"),
     keep: ids(values.keep, "keep"),
@@ -350,12 +366,24 @@ function rowLines(row: SyncRow): string[] {
       indented(`--restore ${id}: add it to 3DFP again; --local ${id}: keep it on SpoolEase only`),
     ];
   }
+  if (row.kind === "settled" && row.why === "duplicate") {
+    const [record, deleteIt] = row.spool
+      ? [se(row.spool), `delete #${row.spool.id} in SpoolEase by hand`]
+      : row.tdfp
+        ? [
+            `${row.tdfp.shortCode} ${tdName(row.tdfp)}`,
+            `delete ${row.tdfp.shortCode} on 3DFP by hand`,
+          ]
+        : ["", ""];
+    const of = row.spool ? `#${row.of}` : row.of;
+    return [labelled("Duplicate", `${record}: the same spool as ${of}: ${deleteIt}`)];
+  }
   if (row.kind === "settled") {
     const spool = row.spool ? se(row.spool) : "";
     const why = {
       "local-only": ["Local", "kept off 3DFP, as answered"],
       "deleted-on-3dfp": ["Local", "deleted on 3DFP, used up"],
-      duplicate: ["Duplicate", "a duplicate, as answered"],
+      duplicate: ["Duplicate", "a duplicate"],
       held: [
         "Waiting",
         "a new spool under a linked spool's ID: answer the question about the old one first",
@@ -364,14 +392,30 @@ function rowLines(row: SyncRow): string[] {
     return [labelled(why[0] ?? "", `${spool}: ${why[1]}`)];
   }
   if (row.kind === "ambiguous") {
+    const id = row.spool.id;
     const codes = row.candidates.map((c) => c.shortCode).join(", ");
+    const rivals = row.rivals.map((rival) => `#${rival}`).join(", ");
+    const only = row.candidates.length === 1 ? row.candidates[0]?.shortCode : undefined;
+    if (only && row.rivals.length)
+      // B3: more SpoolEase spools than 3DFP ones.
+      return [
+        labelled(
+          "Choose",
+          `${se(row.spool)}: 3DFP spool ${only} fits it and ${rivals}: --link ${id}=${only} links this one, and the others are then offered as new 3DFP spools`,
+        ),
+        indented(
+          `or --distinct ${id}=${only} if ${only} is another filament (a different formula, say); --duplicate ${row.rivals[0]}=${id} if ${row.rivals[0] ? `#${row.rivals[0]}` : ""} is this spool entered twice`,
+        ),
+      ];
+    const others = row.rivals.length ? ` (and ${rivals})` : "";
+    const after = row.rivals.length ? "" : "; the others are then offered to import";
     return [
       labelled(
         "Choose",
-        `${se(row.spool)}: several 3DFP spools fit (${codes}): pick one with --link ${row.spool.id}=<code>`,
+        `${se(row.spool)}: several 3DFP spools fit (${codes})${others}: pick one with --link ${id}=<code>${after}`,
       ),
       indented(
-        `or --distinct ${row.spool.id}=<code> for one that's another filament (a different formula, say)`,
+        `or --distinct ${id}=<code> for one that's another filament (a different formula, say); --duplicate <code>=<code> for a spool entered twice on 3DFP`,
       ),
     ];
   }

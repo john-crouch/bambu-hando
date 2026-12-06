@@ -278,7 +278,9 @@ describe("planSync", () => {
   it("asks which spool when several match, and matches none of them", () => {
     const twins = [tdSpool(), tdSpool({ shortCode: "DEF456" })];
     const result = plan({ tdfp: twins });
-    expect(result.rows).toEqual([{ kind: "ambiguous", spool: sePool(), candidates: twins }]);
+    expect(result.rows).toEqual([
+      { kind: "ambiguous", spool: sePool(), candidates: twins, rivals: [] },
+    ]);
     expect(result.calls).toBe(0);
   });
 

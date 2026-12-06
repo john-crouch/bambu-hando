@@ -418,7 +418,7 @@ describe("bambu-hando 3dfp sync", () => {
     ];
     const ambiguous = await sync("--dry-run");
     expect(ambiguous.stdout).toContain(
-      "Choose    #1 Sunlu PETG 2.0 Vivid Yellow: several 3DFP spools fit (ABC123, DEF456): pick one with --link 1=<code>",
+      "Choose    #1 Sunlu PETG 2.0 Vivid Yellow: several 3DFP spools fit (ABC123, DEF456): pick one with --link 1=<code>; the others are then offered to import",
     );
 
     await sync("--yes", "--link", "1=DEF456");
@@ -506,8 +506,8 @@ describe("bambu-hando 3dfp sync", () => {
       const first = await sync("--dry-run");
       expect(first.stdout).toContain(
         [
-          "Choose    #2 Sunlu PETG 2.0 Vivid Yellow: several 3DFP spools fit (ABC123): pick one with --link 2=<code>",
-          "          or --distinct 2=<code> for one that's another filament (a different formula, say)",
+          "Choose    #2 Sunlu PETG 2.0 Vivid Yellow: 3DFP spool ABC123 fits it and #1: --link 2=ABC123 links this one, and the others are then offered as new 3DFP spools",
+          "          or --distinct 2=ABC123 if ABC123 is another filament (a different formula, say); --duplicate 1=2 if #1 is this spool entered twice",
         ].join("\n"),
       );
 
@@ -630,6 +630,18 @@ describe("bambu-hando 3dfp sync", () => {
       ],
     ]);
     expect(await savedLinks()).toMatchObject([{ spoolease: "1", tdfp: "NEW001" }]);
+  });
+
+  it("leaves a spool entered twice alone with --duplicate, naming the record to delete", async () => {
+    spoolease.spools = [seSpool(), seSpool({ id: "2", tag_id: "" })];
+    const { stdout } = await sync("--yes", "--duplicate", "2=1");
+    expect(stdout).toContain("Link      #1 Sunlu PETG 2.0 Vivid Yellow ↔ ABC123");
+    expect(stdout).toContain(
+      "Duplicate #2 Sunlu PETG 2.0 Vivid Yellow: the same spool as #1: delete #2 in SpoolEase by hand",
+    );
+    expect((await savedBook()).answers).toEqual([
+      { kind: "duplicate", key: "spool:2@|spool:1@", at: "2026-11-15T13:00:00.000Z" },
+    ]);
   });
 
   it("refuses an answer no question asks for", async () => {

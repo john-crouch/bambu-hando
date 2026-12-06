@@ -30,6 +30,7 @@ import {
   AnswerBook,
   codeKey,
   distinctKey,
+  duplicateKey,
   isUsedUp,
   liveAnswers,
   spoolKey,
@@ -216,8 +217,11 @@ export type SyncRow =
       /** Clears the 3DFP spool's external_id when it still names this SpoolEase spool, so no sync relinks them. */
       patch: SpoolPatch | null;
     }
-  /** Several 3DFP spools fit, or the one that fits fits other SpoolEase spools too. */
-  | { kind: "ambiguous"; spool: SpoolRecord; candidates: TdfpSpool[] }
+  /**
+   * Several 3DFP spools fit, or the ones that fit fit other SpoolEase spools too (`rivals`, their ids): uneven counts
+   * of one filament (B3, B4) or several of it on both sides (B2).
+   */
+  | { kind: "ambiguous"; spool: SpoolRecord; candidates: TdfpSpool[]; rivals: string[] }
   /** No 3DFP spool fits, and the catalog has none or several filaments to add it as. */
   | { kind: "suggest"; spool: SpoolRecord; filaments: TdfpFilament[] }
   /**
@@ -273,13 +277,17 @@ export type SyncRow =
     }
   /** A question: the 3DFP spool this one was linked to was deleted, with filament left on SpoolEase's. */
   | { kind: "tdfp-deleted"; spool: SpoolRecord; grams: number | null }
-  /** Left as it is; `answered` when this run's choices made it so. */
+  /**
+   * Left as it is; `answered` when this run's choices made it so. A duplicate (SpoolEase's spool or 3DFP's) names the
+   * record it duplicates in `of`.
+   */
   | {
       kind: "settled";
       spool: SpoolRecord | null;
       tdfp: TdfpSpool | null;
       why: SettledWhy;
       answered: boolean;
+      of?: string;
     }
   | { kind: "tdfp-only"; tdfp: TdfpSpool };
 
@@ -331,6 +339,11 @@ export interface SyncChoices {
   distinct?: Map<string, string>;
   /** SpoolEase id → 3DFP filament id: the spool's custom filament (CSV code) is that filament. */
   same?: Map<string, number>;
+  /**
+   * The extra record → the one it duplicates, both SpoolEase ids or both 3DFP short codes: one physical spool entered
+   * twice on one side. The extra is left alone, to delete by hand.
+   */
+  duplicate?: Map<string, string>;
   /** SpoolEase id → notes for the 3DFP spool it's added as, or replaced with. */
   notes?: Map<string, string>;
 }
@@ -584,6 +597,45 @@ export function planSync(input: SyncInput): SyncPlan {
       throw new SyncPlanError(`#${id} is linked to ${shortCode}: --forget answers that`);
     answers.give("distinct", distinctKey(code, canon(filamentId)), input.now);
   }
+  // One physical spool entered twice on one side (B8).
+  const givenDuplicates = new Set<string>();
+  for (const [extra, kept] of choices.duplicate ?? []) {
+    if (extra === kept)
+      throw new SyncPlanError(`--duplicate ${extra}=${kept} names one record twice`);
+    const spools = [seById.get(extra), seById.get(kept)];
+    const codes = [tdByCode.get(extra), tdByCode.get(kept)];
+    let key: string;
+    if (spools[0] && spools[1]) {
+      const linked = input.links.find((link) => link.spoolease === extra);
+      if (linked)
+        throw new SyncPlanError(`#${extra} is linked to ${linked.tdfp}: --unlink ${extra} first`);
+      key = duplicateKey(spoolKey(spools[0]), spoolKey(spools[1]));
+    } else if (codes[0] && codes[1]) {
+      const linked = input.links.find((link) => link.tdfp === extra);
+      if (linked)
+        throw new SyncPlanError(
+          `3DFP spool ${extra} is linked to #${linked.spoolease}: --unlink ${linked.spoolease} first`,
+        );
+      key = duplicateKey(tdfpKey(extra), tdfpKey(kept));
+    } else
+      throw new SyncPlanError(
+        `--duplicate takes two SpoolEase spool ids or two 3DFP spool codes, not ${extra}=${kept}`,
+      );
+    answers.give("duplicate", key, input.now);
+    givenDuplicates.add(key);
+  }
+  /** Each duplicate's extra record (its key) → the record it duplicates (id or short code) and its answer key. */
+  const duplicates = new Map<string, { of: string; key: string }>();
+  for (const answer of answers.list()) {
+    if (answer.kind !== "duplicate") continue;
+    const [extra, kept] = answer.key.split("|");
+    if (!extra || !kept) continue;
+    const of = kept.startsWith("spool:")
+      ? kept.slice("spool:".length, kept.lastIndexOf("@"))
+      : kept.slice("tdfp:".length);
+    duplicates.set(extra, { of, key: answer.key });
+  }
+
   /** The CSV codes linked to each filament. */
   const owners = new Map<number, Set<string>>();
   for (const link of filamentLinks.values()) {
@@ -782,6 +834,18 @@ export function planSync(input: SyncInput): SyncPlan {
       continue;
     }
     const key = spoolKey(spool);
+    const duplicate = duplicates.get(key);
+    if (duplicate) {
+      bySpool.set(spool.id, {
+        kind: "settled",
+        spool,
+        tdfp: null,
+        why: "duplicate",
+        answered: givenDuplicates.has(duplicate.key),
+        of: duplicate.of,
+      });
+      continue;
+    }
     if (answers.has("deleted-on-3dfp", key)) {
       if (answering.take("restore", spool.id)) {
         answers.drop("deleted-on-3dfp", key);
@@ -796,9 +860,11 @@ export function planSync(input: SyncInput): SyncPlan {
     } else if (answers.has("local-only", key)) settled("local-only");
   }
 
-  // 3DFP spools answered used up or kept apart are no SpoolEase spool's until a link names them.
+  // 3DFP spools answered used up, kept apart or duplicates are no SpoolEase spool's until a link names them.
   const answeredApart = (tdfp: TdfpSpool) =>
-    answers.has("used-up", tdfpKey(tdfp.shortCode)) || answers.has("keep", tdfpKey(tdfp.shortCode));
+    answers.has("used-up", tdfpKey(tdfp.shortCode)) ||
+    answers.has("keep", tdfpKey(tdfp.shortCode)) ||
+    duplicates.has(tdfpKey(tdfp.shortCode));
 
   // A 3DFP spool that names a SpoolEase spool in its external_id is that spool's, when brand and material agree
   // too (another console's spool #1 is someone else's).
@@ -898,7 +964,14 @@ export function planSync(input: SyncInput): SyncPlan {
       bySpool.set(spool.id, linkedRow(spool, only, null, "matched", input.now));
       claimed.add(only.shortCode);
     } else if (candidates.length > 0) {
-      bySpool.set(spool.id, { kind: "ambiguous", spool, candidates });
+      const rivals = open
+        .filter(
+          (other) =>
+            other.id !== spool.id &&
+            (fits.get(other.id) ?? []).some((tdfp) => candidates.includes(tdfp)),
+        )
+        .map((other) => other.id);
+      bySpool.set(spool.id, { kind: "ambiguous", spool, candidates, rivals });
       for (const tdfp of candidates) claimed.add(tdfp.shortCode);
     } else if (linkedTo !== undefined) {
       bySpool.set(spool.id, addRow(spool, linkedTo, input.filamentById?.(linkedTo) ?? null, false));
@@ -940,6 +1013,18 @@ export function planSync(input: SyncInput): SyncPlan {
   const tdfpOnly: SyncRow[] = freeTdfp
     .filter((tdfp) => !claimed.has(tdfp.shortCode))
     .map((tdfp) => ({ kind: "tdfp-only", tdfp }));
+  for (const tdfp of input.tdfp) {
+    const duplicate = duplicates.get(tdfpKey(tdfp.shortCode));
+    if (duplicate && !takenCodes.has(tdfp.shortCode))
+      tdfpOnly.push({
+        kind: "settled",
+        spool: null,
+        tdfp,
+        why: "duplicate",
+        answered: givenDuplicates.has(duplicate.key),
+        of: duplicate.of,
+      });
+  }
   // A link that goes clears the ID it left on 3DFP, unless that spool is linked to the same SpoolEase spool again.
   const relinked = new Set(
     spoolRows.flatMap((row) =>
