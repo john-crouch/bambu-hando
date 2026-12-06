@@ -490,6 +490,86 @@ describe("bambu-hando 3dfp sync", () => {
     expect(after.stdout).not.toContain("ABC123");
   });
 
+  describe("the Overture case: an old and a new formula under one name, 3DFP knowing only the new", () => {
+    const oldFormula = () => seSpool({ id: "2", slicer_filament: "POLD", tag_id: "" });
+    const searchCatalog = async () =>
+      expect(
+        await main(["3dfp", "search", "--online", "Sunlu PETG Vivid Yellow"], {
+          stdout: () => {},
+          stderr: () => {},
+        }),
+      ).toBe(0);
+
+    it("tells them apart with --distinct, then keeps the old formula off 3DFP with --local", async () => {
+      spoolease.spools = [seSpool({ slicer_filament: "PNEW" }), oldFormula()];
+      await searchCatalog();
+      const first = await sync("--dry-run");
+      expect(first.stdout).toContain(
+        [
+          "Choose    #2 Sunlu PETG 2.0 Vivid Yellow: several 3DFP spools fit (ABC123): pick one with --link 2=<code>",
+          "          or --distinct 2=<code> for one that's another filament (a different formula, say)",
+        ].join("\n"),
+      );
+
+      const told = await sync("--yes", "--distinct", "2=ABC123");
+      expect(told.stdout).toContain("Link      #1 Sunlu PETG 2.0 Vivid Yellow ↔ ABC123");
+      expect(told.stdout).toContain(
+        "Choose    #2 Sunlu PETG 2.0 Vivid Yellow: not on 3DFP, and no catalog filament fits",
+      );
+      const local = await sync("--yes", "--local", "2");
+      expect(local.stdout).toContain(
+        "Local     #2 Sunlu PETG 2.0 Vivid Yellow: kept off 3DFP, as answered",
+      );
+      expect((await savedBook()).answers).toEqual([
+        { kind: "distinct", key: "code:POLD|filament:101", at: "2026-11-15T13:00:00.000Z" },
+        { kind: "local-only", key: "code:POLD", at: "2026-11-15T13:00:00.000Z", seen: [] },
+      ]);
+
+      // Another spool of the old formula stays off 3DFP too, with nothing asked.
+      spoolease.spools = [...spoolease.spools, seSpool({ id: "3", slicer_filament: "POLD" })];
+      const later = await sync("--yes");
+      expect(later.stdout).toContain("Local     #3 Sunlu PETG 2.0 Vivid Yellow: kept off 3DFP");
+      expect(later.stdout).toMatch(/\nNothing to change\.\n$/);
+    });
+
+    it("asks about the old formula once the new one is linked, and adds it as the nearest with a note", async () => {
+      spoolease.spools = [seSpool({ slicer_filament: "PNEW" })];
+      await searchCatalog();
+      await sync("--yes");
+      spoolease.spools = [...spoolease.spools, oldFormula()];
+      const asked = await sync("--dry-run");
+      expect(asked.stdout).toContain(
+        [
+          "Choose    #2 Sunlu PETG 2.0 Vivid Yellow: fits #101 Sunlu PETG Vivid Yellow, which custom filament PNEW already is: the same name for another filament?",
+          "          --same 2=101: the same filament; --local 2: keep its custom filament off 3DFP; or --add 2=<filament> --note 2=<text> as the nearest",
+        ].join("\n"),
+      );
+      const before = writes().length;
+      const { stdout } = await sync(
+        "--yes",
+        "--add",
+        "2=101",
+        "--note",
+        "2=old formula, before 2025",
+      );
+      expect(stdout).toContain(
+        'Add       #2 Sunlu PETG 2.0 Vivid Yellow to 3DFP as #101 Sunlu PETG Vivid Yellow at 564 g, notes "old formula, before 2025"',
+      );
+      expect(writes().slice(before)).toEqual([
+        [
+          "POST",
+          "/api/v1/my/spools",
+          {
+            filament_id: 101,
+            remaining_grams: 564,
+            external_id: "spoolease:2",
+            notes: "old formula, before 2025",
+          },
+        ],
+      ]);
+    });
+  });
+
   it("refuses an answer no question asks for", async () => {
     expect(await sync("--dry-run", "--used-up", "1")).toMatchObject({
       code: 2,
@@ -508,7 +588,15 @@ describe("bambu-hando 3dfp sync", () => {
   });
 
   it("refuses choices and arguments it can't use", async () => {
-    for (const args of [["--link", "1"], ["--add", "1=abc"], ["--unlink", ""], ["extra"]]) {
+    for (const args of [
+      ["--link", "1"],
+      ["--add", "1=abc"],
+      ["--unlink", ""],
+      ["--same", "1=x"],
+      ["--note", "1"],
+      ["--note", `1=${"x".repeat(501)}`],
+      ["extra"],
+    ]) {
       const { code, stderr } = await sync("--dry-run", ...args);
       expect(code).toBe(2);
       expect(stderr).toContain("Usage: bambu-hando 3dfp sync");

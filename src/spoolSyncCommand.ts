@@ -24,13 +24,7 @@ import {
   spooleaseConnectionFrom,
 } from "./spooleaseConfig.js";
 import { remainingGrams } from "./spoolInventory.js";
-import {
-  linksPath,
-  loadBook,
-  NewerLinkBookError,
-  recordFilamentLinks,
-  saveBook,
-} from "./spoolLinks.js";
+import { linksPath, loadBook, NewerLinkBookError, saveBook } from "./spoolLinks.js";
 import {
   type AppliedSync,
   applySync,
@@ -80,7 +74,13 @@ Answers to the plan's questions (each repeatable, each named on its question):
   --keep <id>                Spool <id>, deleted in SpoolEase: keep 3DFP's as it is, unlinked
   --restore <id>             Bring back what was deleted: add spool <id> to 3DFP again, or
                              unlink a spool deleted in SpoolEase by mistake, to import it back
-  --local <id>               Keep spool <id>, deleted on 3DFP, on SpoolEase only
+  --local <id>               Keep spool <id> off 3DFP: one deleted on 3DFP stays on
+                             SpoolEase only; one not on 3DFP keeps its custom filament
+                             (every spool of its CSV code) off 3DFP, until the catalog
+                             has another filament that fits it
+  --distinct <id>=<code>     Spool <id>'s custom filament isn't 3DFP spool <code>'s filament
+  --same <id>=<filament>     Spool <id>'s custom filament is 3DFP filament <filament>
+  --note <id>=<text>         Notes for the 3DFP spool <id> is added as (with --add)
 
   --refresh                  Fetch the whole 3DFP spool list, even when the last one is under an hour old
   --spoolease-host <host>    Console host or IP (env: SPOOLEASE_HOST)
@@ -104,6 +104,9 @@ const OPTIONS = {
   keep: { type: "string", multiple: true },
   restore: { type: "string", multiple: true },
   local: { type: "string", multiple: true },
+  distinct: { type: "string", multiple: true },
+  same: { type: "string", multiple: true },
+  note: { type: "string", multiple: true },
   refresh: { type: "boolean", default: false },
   "spoolease-host": { type: "string" },
   "spoolease-security-key": { type: "string" },
@@ -130,19 +133,49 @@ function quotaLeft(quota: QuotaState): string | null {
     : `${quota.exact ? "" : "about "}${quota.remaining} of ${quota.limit} left this month`;
 }
 
+/** What each pair option takes after its `<SpoolEase id>=`. */
+const PAIR_VALUES: Record<string, string> = {
+  link: "3DFP spool code",
+  add: "filament number",
+  distinct: "3DFP spool code",
+  same: "filament number",
+};
+
 function parsePairs(values: string[], option: string, value: RegExp): Map<string, string> {
   const pairs = new Map<string, string>();
   for (const text of values) {
     const [id, other, extra] = text.split("=");
     if (extra !== undefined || !id || !/^\S+$/.test(id) || !other || !value.test(other)) {
       throw new SyncUsageError(
-        `--${option} takes <SpoolEase id>=<${option === "link" ? "3DFP spool code" : "filament number"}>, not "${text}"`,
+        `--${option} takes <SpoolEase id>=<${PAIR_VALUES[option]}>, not "${text}"`,
       );
     }
     pairs.set(id.trim(), other.trim());
   }
   return pairs;
 }
+
+/** The most characters 3DFP takes in a spool's notes. */
+const MAX_NOTE = 500;
+
+/** --note's `<id>=<text>`: the text runs to the end, = included. */
+function parseNotes(values: string[]): Map<string, string> {
+  const notes = new Map<string, string>();
+  for (const text of values) {
+    const at = text.indexOf("=");
+    const id = at > 0 ? text.slice(0, at) : "";
+    const note = text.slice(at + 1).trim();
+    // Not quoted: a note may hold anything.
+    if (!/^\S+$/.test(id) || !note) throw new SyncUsageError("--note takes <SpoolEase id>=<text>");
+    if (note.length > MAX_NOTE)
+      throw new SyncUsageError(`--note takes at most ${MAX_NOTE} characters`);
+    notes.set(id, note);
+  }
+  return notes;
+}
+
+const numbered = (pairs: Map<string, string>): Map<string, number> =>
+  new Map([...pairs].map(([id, number]) => [id, Number(number)]));
 
 /** The SpoolEase ids an id-only option was given. */
 function ids(values: string[] | undefined, option: string): Set<string> {
@@ -152,15 +185,12 @@ function ids(values: string[] | undefined, option: string): Set<string> {
 }
 
 function parseChoices(values: SyncValues): SyncChoices {
-  const add = new Map(
-    [...parsePairs(values.add ?? [], "add", /^\d+$/)].map(([id, filament]) => [
-      id,
-      Number(filament),
-    ]),
-  );
   return {
     link: parsePairs(values.link ?? [], "link", /^\S+$/),
-    add,
+    add: numbered(parsePairs(values.add ?? [], "add", /^\d+$/)),
+    distinct: parsePairs(values.distinct ?? [], "distinct", /^\S+$/),
+    same: numbered(parsePairs(values.same ?? [], "same", /^\d+$/)),
+    notes: parseNotes(values.note ?? []),
     unlink: ids(values.unlink, "unlink"),
     usedUp: ids(values["used-up"], "used-up"),
     keep: ids(values.keep, "keep"),
@@ -226,10 +256,11 @@ function rowLines(row: SyncRow): string[] {
       ? `#${row.filament.id} ${filamentName(row.filament)}`
       : `filament #${row.filamentId}`;
     const grams = row.grams === null ? "at the filament's own weight" : `at ${row.grams} g`;
+    const note = row.note ? `, notes "${row.note}"` : "";
     return [
       labelled(
         "Add",
-        `${se(row.spool)} to 3DFP as ${as} ${grams}${row.tag ? ", with its tag" : ""}`,
+        `${se(row.spool)} to 3DFP as ${as} ${grams}${row.tag ? ", with its tag" : ""}${note}`,
       ),
     ];
   }
@@ -290,6 +321,27 @@ function rowLines(row: SyncRow): string[] {
         "Choose",
         `${se(row.spool)}: several 3DFP spools fit (${codes}): pick one with --link ${row.spool.id}=<code>`,
       ),
+      indented(
+        `or --distinct ${row.spool.id}=<code> for one that's another filament (a different formula, say)`,
+      ),
+    ];
+  }
+  if (row.kind === "variant") {
+    const id = row.spool.id;
+    const fits = [
+      ...row.filaments.map((f) => `#${f.id} ${filamentName(f)}`),
+      ...row.candidates.map((tdfp) => `3DFP spool ${tdfp.shortCode}`),
+    ].join(", ");
+    const filament = row.filaments[0]?.id ?? row.candidates[0]?.filamentId;
+    const codes = row.codes.join(", ");
+    return [
+      labelled(
+        "Choose",
+        `${se(row.spool)}: fits ${fits}, which custom filament ${codes} already is: the same name for another filament?`,
+      ),
+      indented(
+        `--same ${id}=${filament}: the same filament; --local ${id}: keep its custom filament off 3DFP; or --add ${id}=<filament> --note ${id}=<text> as the nearest`,
+      ),
     ];
   }
   if (row.kind === "suggest") {
@@ -301,6 +353,9 @@ function rowLines(row: SyncRow): string[] {
         labelled(
           "Choose",
           `${se(row.spool)}: not on 3DFP, and no catalog filament fits: find it with \`bambu-hando 3dfp search --online "${words}"\`, then --add ${row.spool.id}=<filament>`,
+        ),
+        indented(
+          `or --local ${row.spool.id}: keep its custom filament off 3DFP; --note ${row.spool.id}=<text> with --add to say it's the nearest`,
         ),
       ];
     }
@@ -314,6 +369,7 @@ function rowLines(row: SyncRow): string[] {
         "Choose",
         `${se(row.spool)}: not on 3DFP; catalog filaments that fit: ${shown.join(", ")}${more}: pick one with --add ${row.spool.id}=<filament>`,
       ),
+      indented(`or --local ${row.spool.id}: keep its custom filament off 3DFP`),
     ];
   }
   return [
@@ -397,7 +453,8 @@ async function planAndApply(
   const saveApplied = (applied: AppliedSync) =>
     saveBook(linksPath(), api.account, connection.host, {
       links: applied.links,
-      filaments: recordFilamentLinks(book.filaments, applied.filaments),
+      filaments: applied.filaments,
+      brandAliases: plan.brandAliases,
       answers: plan.answers,
     });
 
@@ -409,10 +466,13 @@ async function planAndApply(
       tdfp: listed.spools,
       links: book.links,
       answers: book.answers,
+      filaments: book.filaments,
+      brandAliases: book.brandAliases,
       choices,
       filamentsFor: (spool) =>
         catalog.search({ words: `${spool.brand} ${spool.material}` }, CATALOG_LOOKUP),
       filamentById: (id) => catalog.get(id)?.filament ?? null,
+      canonicalFilament: (id) => catalog.get(id)?.filament.id ?? id,
       linkedElsewhere,
       now: new Date(),
     });
