@@ -192,6 +192,7 @@ describe("bambu-hando 3dfp sync", () => {
           filamentId: 101,
           spooleaseGrams: 564,
           tdfpGrams: 564,
+          labelGrams: 1000,
         },
       },
     ]);

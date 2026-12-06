@@ -440,6 +440,7 @@ describe("applyImport", () => {
       filamentId: 10512,
       spooleaseGrams: null,
       tdfpGrams: 740,
+      labelGrams: null,
     };
     expect(result.links).toEqual([
       {

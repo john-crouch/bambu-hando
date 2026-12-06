@@ -237,6 +237,7 @@ function fingerprintOf(
     filamentId: knownFilament(filamentId),
     spooleaseGrams,
     tdfpGrams,
+    labelGrams: spool.labelWeight && spool.labelWeight > 0 ? spool.labelWeight : null,
   };
 }
 

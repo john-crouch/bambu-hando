@@ -167,6 +167,7 @@ const fullBook = (): LinkBook => ({
         filamentId: 101,
         spooleaseGrams: 564,
         tdfpGrams: 564,
+        labelGrams: 1000,
       },
     }),
     link({ spoolease: "2", tdfp: "DEF456", agreed: null, tag: null }),
@@ -175,15 +176,21 @@ const fullBook = (): LinkBook => ({
     filamentLink(),
     filamentLink({ code: "P1234567", how: "imported" }),
     filamentLink({ code: "GFA00", filamentId: 7, how: "added" }),
+    filamentLink({ code: "P2222222", filamentId: 8, how: "answered" }),
   ],
   brandAliases: [{ from: "overture3d", to: "overture" }],
   answers: [
-    { kind: "distinct", key: "3=P9999999", at: "2026-11-20T10:00:00.000Z" },
-    { kind: "local-only", key: "P9999999", at: "2026-11-20T10:00:00.000Z" },
-    { kind: "duplicate", key: "4=5", at: "2026-11-20T10:00:00.000Z" },
-    { kind: "deleted-on-3dfp", key: "XYZ789", at: "2026-11-20T10:00:00.000Z" },
-    { kind: "used-up", key: "6", at: "2026-11-20T10:00:00.000Z" },
-    { kind: "keep", key: "8", at: "2026-11-20T10:00:00.000Z" },
+    { kind: "distinct", key: "code:P9999999|filament:3", at: "2026-11-20T10:00:00.000Z" },
+    {
+      kind: "local-only",
+      key: "code:P9999999",
+      at: "2026-11-20T10:00:00.000Z",
+      seen: [3, 4],
+    },
+    { kind: "duplicate", key: "spool:4@|spool:5@", at: "2026-11-20T10:00:00.000Z" },
+    { kind: "deleted-on-3dfp", key: "spool:7@1731600000", at: "2026-11-20T10:00:00.000Z" },
+    { kind: "used-up", key: "tdfp:XYZ789", at: "2026-11-20T10:00:00.000Z" },
+    { kind: "keep", key: "tdfp:UVW456", at: "2026-11-20T10:00:00.000Z" },
   ],
   locations: [{ spoolease: "Shelf A", tdfp: "Rack 1" }],
 });
@@ -290,6 +297,7 @@ describe("link book version 2", () => {
             filamentId: 101,
             spooleaseGrams: null,
             tdfpGrams: Number.NaN,
+            labelGrams: "1 kg",
           } as never,
         }),
       ],
@@ -324,6 +332,15 @@ describe("link book version 2", () => {
         }),
       ],
     });
+  });
+
+  it("keeps only the filament ids of a local-only answer's list", async () => {
+    const answer = { kind: "local-only", key: "code:P1", at: "x", seen: [3, "4", 0, null] };
+    const book = { account: "acct1", console: "console-a", answers: [answer] };
+    await writeFile(path, JSON.stringify({ version: 2, books: [book] }), "utf-8");
+    expect((await loadBook(path, "acct1", "console-a")).book.answers).toEqual([
+      { kind: "local-only", key: "code:P1", at: "x", seen: [3] },
+    ]);
   });
 
   it("reads a part that isn't a list as empty", async () => {

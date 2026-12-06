@@ -324,13 +324,15 @@ export async function applyImport(
     agreed: null,
     tag: null,
     linkedAt: deps.now.toISOString(),
-    // SpoolEase's added_time isn't read back and it hasn't weighed the spool: the next sync fills them in.
+    // SpoolEase's added_time and label weight aren't read back and it hasn't weighed the spool: the next sync fills
+    // them in.
     fingerprint: {
       slicerFilament: outcome.item.profile.filamentId,
       addedTime: null,
       filamentId: knownFilament(outcome.item.spool.filamentId),
       spooleaseGrams: null,
       tdfpGrams: outcome.item.spool.remainingGrams,
+      labelGrams: null,
     },
   }));
   const filaments = recordFilamentLinks(

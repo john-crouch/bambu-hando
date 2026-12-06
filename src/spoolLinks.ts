@@ -22,6 +22,8 @@ export interface SpoolFingerprint {
   spooleaseGrams: number | null;
   /** Filament left (grams) 3DFP showed after the last sync. */
   tdfpGrams: number | null;
+  /** The SpoolEase spool's label weight (grams of filament when full), to tell a used-up spool once it's deleted. */
+  labelGrams: number | null;
 }
 
 export const NO_FINGERPRINT: Readonly<SpoolFingerprint> = Object.freeze({
@@ -30,6 +32,7 @@ export const NO_FINGERPRINT: Readonly<SpoolFingerprint> = Object.freeze({
   filamentId: null,
   spooleaseGrams: null,
   tdfpGrams: null,
+  labelGrams: null,
 });
 
 export interface SpoolLink {
@@ -46,9 +49,9 @@ export interface SpoolLink {
   fingerprint: SpoolFingerprint;
 }
 
-/** How a filament link was made: a link of two spools, an add to 3DFP, or an import from 3DFP. */
-export type FilamentLinkHow = "linked" | "added" | "imported";
-const FILAMENT_LINK_HOWS: readonly string[] = ["linked", "added", "imported"];
+/** How a filament link was made: a link of two spools, an add to 3DFP, an import from 3DFP, or the user's answer. */
+export type FilamentLinkHow = "linked" | "added" | "imported" | "answered";
+const FILAMENT_LINK_HOWS: readonly string[] = ["linked", "added", "imported", "answered"];
 
 /** A SpoolEase custom filament (CSV code) is this 3DFP catalog filament. One per code; codes may share a filament. */
 export interface FilamentLink {
@@ -82,6 +85,8 @@ export interface Answer {
   key: string;
   /** ISO 8601: when it was given. */
   at: string;
+  /** local-only for a CSV code: the catalog filaments that fitted it then, so one cataloged later reopens it. */
+  seen?: number[];
 }
 
 /** A SpoolEase location stands for this 3DFP saved location. */
@@ -176,6 +181,7 @@ function parseFingerprint(raw: unknown): SpoolFingerprint {
     filamentId: knownFilament(print.filamentId),
     spooleaseGrams: grams(print.spooleaseGrams),
     tdfpGrams: grams(print.tdfpGrams),
+    labelGrams: grams(print.labelGrams),
   };
 }
 
@@ -231,10 +237,14 @@ function parseAnswer(raw: unknown): Answer | null {
     !isText(answer.key)
   )
     return null;
+  const seen = Array.isArray(answer.seen)
+    ? answer.seen.filter((id): id is number => knownFilament(id) !== null)
+    : null;
   return {
     kind: answer.kind as AnswerKind,
     key: answer.key,
     at: typeof answer.at === "string" ? answer.at : "",
+    ...(seen ? { seen } : {}),
   };
 }
 
