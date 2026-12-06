@@ -40,6 +40,24 @@ The four wrong results of the probe become right, and remembered answers start t
   each answer remembered and suppressing its question on the next run, each answer falling away when
   its subject changes, `--only` touching nothing else.
 
+### Phase 2 as built
+
+- Answer keys name their subject: `spool:<id>@<added_time>` (one SpoolEase record), `tdfp:<code>`,
+  `code:<csv>`, `code:<csv>|filament:<id>` (distinct), `<copy>|<kept>` (duplicate). Spool and 3DFP keys
+  fall away when their record goes, `used-up` also once 3DFP shows filament on the spool again;
+  `local-only` for a code reopens when a catalog filament it didn't see then fits (`seen`).
+- The fingerprint keeps the label weight too, for C3's "under 5% of the label weight".
+- `--restore <id>` also answers C3: the link goes and the 3DFP spool is offered for `3dfp import`
+  (import refuses a linked spool, so the link can't wait for it).
+- `--duplicate <copy>=<kept>` takes two SpoolEase ids or two 3DFP codes, the copy being the record
+  to delete by hand (one physical spool is never "duplicated" across the two sides: that's a link).
+- `--note <id>=<text>`, so several adds in one run each get their own; it also goes with `--replace`.
+- `--keep <id>` answers both C3 (keep 3DFP's spool apart) and C5 (keep the link): a spool has one
+  question at a time.
+- B3/B4 need no answer of their own: one `--link` leaves the rest to be added or imported, and the
+  question says so. The probe's fourth case (identical spools on both sides, B2) stays ambiguous
+  until Phase 3's evidence and "pair them any way".
+
 ## Phase 3: pairing evidence
 
 - The evidence chain for N:N (B2): location, weight margin, `added_time` vs purchase date; "pair them

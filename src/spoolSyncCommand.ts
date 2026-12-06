@@ -61,6 +61,12 @@ the plan says to weigh the spool.
 
 A SpoolEase spool not on 3DFP is offered as a new 3DFP spool when exactly one
 filament in the local catalog fits it (see \`bambu-hando 3dfp search --online\`).
+A spool whose custom filament is already linked to a 3DFP filament is added as it.
+
+Nothing deleted on one side is brought back on its own. What the plan can't
+decide (a spool deleted with filament left, a filament that changed, one name
+for two filaments, uneven counts) it asks, naming the options that answer it;
+answers are remembered, and asked again only when what they were about changes.
 
 Options:
   --dry-run                  Show the plan, change nothing
