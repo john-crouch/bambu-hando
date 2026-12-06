@@ -77,8 +77,17 @@ function draw(element: React.ReactElement, columns: number): string[] {
   return stripVTControlCharacters(out).split("\n");
 }
 
-/** The tab's body as the shell draws it: the View, with the tab's dialog (if any) on the layer above. */
+/**
+ * The tab's body as the shell draws it, the View with the tab's dialog (if any) on the layer above, below its page
+ * bar: the bar's line is checked here and left out.
+ */
 function tab(model: SpoolsModel, ctx: Ctx): string[] {
+  const lines = body(model, ctx);
+  expect(lines[0]).toMatch(/Console ─ .*3DFP sync/);
+  return lines.slice(1);
+}
+
+function body(model: SpoolsModel, ctx: Ctx): string[] {
   const lines = draw(
     <Frame
       columns={ctx.columns}
@@ -102,9 +111,9 @@ function keys(model: SpoolsModel, ctx: Ctx, ...what: string[]): SpoolsModel {
   return what.reduce((m, k) => spoolsTab.update(m, { type: "key", key: press(k) }, ctx)[0], model);
 }
 
-/** The body fills the tab's area exactly: as many lines as rows, each exactly as wide as the terminal. */
+/** The body fills the tab's area under the page bar exactly: as many lines as rows, each as wide as the terminal. */
 function expectExact(lines: string[], ctx: Ctx): void {
-  expect(lines).toHaveLength(ctx.bodyRows);
+  expect(lines).toHaveLength(ctx.bodyRows - 1);
   for (const [index, line] of lines.entries()) {
     // The shell clears a blank halo row round a dialog; Ink's string output drops its trailing spaces.
     if (line.trim() === "") continue;

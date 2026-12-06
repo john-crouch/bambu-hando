@@ -1,0 +1,159 @@
+// ABOUTME: Tests the 3DFP sync page's pure pieces: the answers each question offers, the choices they make, the row order.
+// ABOUTME: Plans come from planSync on fixture records, so the questions are the ones `3dfp sync` asks.
+
+import { describe, expect, it } from "vitest";
+
+import type { TdfpSpool } from "../src/filamentProfiles.js";
+import type { SpoolRecord } from "../src/spoolease.js";
+import { planSync, type SyncRow } from "../src/spoolSync.js";
+import {
+  type Answered,
+  answerOptions,
+  choicesOf,
+  pageRows,
+  rowDetail,
+  rowStatus,
+} from "../src/tui/tabs/spools/syncRows.js";
+import { filament, link, NOW, sePool, tdSpool } from "./syncFixtures.js";
+
+const se = (id: string, grams: number, overrides: Partial<SpoolRecord> = {}) =>
+  sePool({ id, tagId: "", currentWeight: 189 + grams, ...overrides });
+const td = (shortCode: string, grams: number, overrides: Partial<TdfpSpool> = {}) =>
+  tdSpool({ shortCode, remainingGrams: grams, location: null, ...overrides });
+
+const plan = (input: Partial<Parameters<typeof planSync>[0]> = {}) =>
+  planSync({
+    spoolease: [se("1", 500), se("2", 501)],
+    tdfp: [td("A", 503), td("B", 500)],
+    links: [],
+    now: NOW,
+    filamentsFor: () => [filament()],
+    ...input,
+  });
+
+const labels = (row: SyncRow | undefined) =>
+  row ? answerOptions(row, { searched: false }).map((option) => option.label) : [];
+
+describe("the answers a question offers", () => {
+  it("offers each candidate, pairing the group any way, and another filament for spools too close to call", () => {
+    const [first] = plan().rows;
+    expect(first?.kind).toBe("ambiguous");
+    expect(labels(first)).toEqual([
+      "Link to A",
+      "Link to B",
+      "Pair them any way",
+      "A is another filament",
+      "B is another filament",
+      "B is A entered twice on 3DFP",
+      "A is B entered twice on 3DFP",
+    ]);
+    expect(answerOptions(first as SyncRow, { searched: false })[0]?.detail).toBe(
+      "A: 503 g; #1: 500 g",
+    );
+  });
+
+  it("offers adding as each fitting filament or keeping it off 3DFP, and one online search when none fits", () => {
+    const suggest = plan({ spoolease: [se("1", 500)], tdfp: [], filamentsFor: () => [] }).rows[0];
+    expect(suggest?.kind).toBe("suggest");
+    expect(labels(suggest)).toEqual(["Search 3DFP online", "Keep its filament off 3DFP"]);
+    expect(answerOptions(suggest as SyncRow, { searched: true }).map((o) => o.label)).toEqual([
+      "Keep its filament off 3DFP",
+    ]);
+    const several = plan({
+      spoolease: [se("1", 500)],
+      tdfp: [],
+      filamentsFor: () => [
+        filament(),
+        filament({ id: 102, materialType: null, materialTypeKey: null }),
+      ],
+    }).rows[0];
+    expect(several?.kind).toBe("suggest");
+    expect(answerOptions(several as SyncRow, { searched: false })).toMatchObject([
+      { label: "Add as SUNLU PETG 2.0 Vivid Yellow", action: { kind: "answer", note: true } },
+      { label: "Add as SUNLU PETG Vivid Yellow" },
+      { label: "Keep its filament off 3DFP" },
+    ]);
+  });
+
+  it("offers used up, restore and keep for a linked spool deleted in SpoolEase", () => {
+    const deleted = plan({
+      spoolease: [],
+      tdfp: [td("ABC123", 500)],
+      links: [link({ agreed: { spoolease: 500, tdfp: 500 } })],
+    }).rows[0];
+    expect(deleted?.kind).toBe("spoolease-deleted");
+    expect(labels(deleted)).toEqual([
+      "Used up or given away",
+      "Deleted by mistake",
+      "Keep 3DFP's as it is",
+    ]);
+  });
+});
+
+describe("the choices answers make", () => {
+  it("turns each answer into the planner's choice for its spool", () => {
+    const answered = (answer: Answered["answer"]): Answered => ({
+      question: plan().rows[0] as SyncRow,
+      answer,
+      label: "",
+    });
+    const choices = choicesOf(
+      new Map([
+        ["1", answered({ kind: "link", code: "A" })],
+        ["2", answered({ kind: "add", filamentId: 101, note: "nearest" })],
+        ["3", answered({ kind: "local" })],
+        ["4", answered({ kind: "duplicate", extra: "B", of: "A" })],
+      ]),
+      ["1", "2"],
+    );
+    expect(choices).toEqual({
+      link: new Map([["1", "A"]]),
+      add: new Map([["2", 101]]),
+      notes: new Map([["2", "nearest"]]),
+      local: new Set(["3"]),
+      duplicate: new Map([["B", "A"]]),
+      only: new Set(["1", "2"]),
+    });
+  });
+
+  it("pairs the group any way, answered", () => {
+    const question = plan().rows[0] as SyncRow;
+    const choices = choicesOf(
+      new Map([["1", { question, answer: { kind: "pairAny" }, label: "" }]]),
+      null,
+    );
+    const rows = plan({ choices }).rows;
+    expect(rows.map((row) => row.kind)).toEqual(["linked", "linked"]);
+    expect(rowStatus(rows[0] as SyncRow)).toEqual({ text: "link", tone: "accent" });
+  });
+});
+
+describe("the page's rows", () => {
+  it("puts questions first, then changes, then what's in step", () => {
+    const result = plan({
+      spoolease: [se("1", 500), se("2", 501), se("9", 300, { brand: "Other" })],
+      tdfp: [td("A", 503), td("B", 500), td("Z", 300, { brand: "Other" })],
+      links: [link({ spoolease: "9", tdfp: "Z", agreed: { spoolease: 300, tdfp: 300 } })],
+    });
+    expect(pageRows(result, new Map()).map((row) => [row.key, rowStatus(row.row).text])).toEqual([
+      ["spool:1", "answer"],
+      ["spool:2", "answer"],
+      ["spool:9", "in step"],
+    ]);
+  });
+
+  it("shows a question's evidence and the answer it still needs", () => {
+    const [first] = plan().rows;
+    expect(rowDetail(first as SyncRow, null)).toEqual([
+      { label: "SpoolEase", value: "#1 Sunlu PETG 2.0 Vivid Yellow" },
+      { label: "", value: "500 g" },
+      {
+        label: "Question",
+        value: "Several 3DFP spools fit, and they fit #2 too: which is this one?",
+      },
+      { label: "A", value: "SUNLU PETG 2.0 Vivid Yellow · 503 g" },
+      { label: "B", value: "SUNLU PETG 2.0 Vivid Yellow · 500 g" },
+      { label: "Answer", value: "enter to answer", tone: "warning" },
+    ]);
+  });
+});

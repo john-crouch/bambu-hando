@@ -3,7 +3,7 @@
 
 import { parseArgs } from "node:util";
 
-import { QuotaError, type QuotaState, utcMinute } from "./apiQuota.js";
+import { QuotaError, utcMinute } from "./apiQuota.js";
 import { errorMessage } from "./errors.js";
 import { FilamentCatalog } from "./filamentCatalog.js";
 import { filamentName } from "./filamentCatalogSync.js";
@@ -15,7 +15,6 @@ import {
 } from "./filamentProfilesConnect.js";
 import { tildePath } from "./paths.js";
 import { holdsSecret, InvalidSecretError, KEY_ARGUMENT_ERROR } from "./secrets.js";
-import type { Evidence } from "./spoolEvidence.js";
 import type { SpoolEaseConnection, SpoolRecord } from "./spoolease.js";
 import {
   type ConsoleSettings,
@@ -34,10 +33,16 @@ import {
 } from "./spoolSync.js";
 import {
   applyPlan,
+  EVIDENCE_WHY,
   outcomeTarget,
   planReadingTags,
+  quotaLeft,
   readSyncBasis,
+  seName,
+  spoolFacts,
   tagNoteLines,
+  tdfpFacts,
+  tdName,
 } from "./spoolSyncSession.js";
 import { KeyCheckError } from "./sync.js";
 import { SyncLockedError, withSyncLock } from "./syncLock.js";
@@ -150,13 +155,6 @@ function plural(count: number, noun: string, many = `${noun}s`): string {
   return `${count} ${count === 1 ? noun : many}`;
 }
 
-/** "898 of 1000 left this month", or null before the first call. */
-function quotaLeft(quota: QuotaState): string | null {
-  return quota.remaining === null || quota.limit === null
-    ? null
-    : `${quota.exact ? "" : "about "}${quota.remaining} of ${quota.limit} left this month`;
-}
-
 /** What each pair option takes after its `<SpoolEase id>=`. */
 const PAIR_VALUES: Record<string, string> = {
   link: "3DFP spool code",
@@ -240,10 +238,6 @@ function parseChoices(values: SyncValues): SyncChoices {
   };
 }
 
-const seName = (spool: SpoolRecord): string =>
-  [spool.brand, spool.material, spool.subtype, spool.colorName].filter(Boolean).join(" ");
-const tdName = (spool: TdfpSpool): string =>
-  [spool.brand, spool.material, spool.materialType, spool.color].filter(Boolean).join(" ");
 const se = (spool: SpoolRecord): string => `#${spool.id} ${seName(spool)}`;
 
 function weightText(weight: WeightVerdict, tdfp: TdfpSpool, left: number | null): string {
@@ -259,41 +253,12 @@ const LABEL = 10;
 const labelled = (label: string, text: string): string => `${label.padEnd(LABEL)}${text}`;
 const indented = (text: string): string => " ".repeat(LABEL) + text;
 
-/** Why a pair of several spools of one filament was made. */
-const EVIDENCE_WHY: Record<Evidence | "rest" | "any", string> = {
-  tag: "same tag",
-  location: "same location",
-  weight: "closest weight",
-  date: "added closest to its purchase date",
-  rest: "the only one left once the others were paired",
-  any: "paired any way, as answered",
-};
-
-/** A Unix time's UTC day; null for one no date can hold. */
-const day = (seconds: number): string | null => {
-  const date = new Date(seconds * 1000);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10);
-};
-
 /** What could tell a spool and the 3DFP spools that fit it apart: weights, locations, dates. */
 function evidenceLine(spool: SpoolRecord, candidates: readonly TdfpSpool[]): string {
-  const grams = remainingGrams(spool);
-  const own = [
-    grams === null ? "weight unknown" : `${grams} g`,
-    spool.assignedLocation ? `belongs on ${spool.assignedLocation}` : null,
-    spool.addedTime !== null && day(spool.addedTime) ? `added ${day(spool.addedTime)}` : null,
-  ];
-  const theirs = candidates.map((tdfp) => {
-    const bought = tdfp.spoolProperties?.purchase_date;
-    return `${tdfp.shortCode}: ${[
-      `${tdfp.remainingGrams} g`,
-      tdfp.location ? `on ${tdfp.location}` : null,
-      typeof bought === "string" && bought ? `bought ${bought.slice(0, 10)}` : null,
-    ]
-      .filter(Boolean)
-      .join(", ")}`;
-  });
-  return [`#${spool.id}: ${own.filter(Boolean).join(", ")}`, ...theirs].join("; ");
+  return [
+    `#${spool.id}: ${spoolFacts(spool)}`,
+    ...candidates.map((tdfp) => `${tdfp.shortCode}: ${tdfpFacts(tdfp)}`),
+  ].join("; ");
 }
 
 function rowLines(row: SyncRow): string[] {

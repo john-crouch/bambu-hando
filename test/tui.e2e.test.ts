@@ -370,7 +370,8 @@ describe("full-screen TUI in a real terminal", { timeout: 30_000 }, () => {
     );
     const top = lines.findIndex((line) => line.includes("╭ Help · Spools"));
     const bottom = lines.findIndex((line, index) => index > top && line.includes("╰"));
-    const left = lines[top]?.indexOf("╭") ?? -1;
+    // The dialog's own corner: its top row can be a panel's top border too.
+    const left = lines[top]?.indexOf("╭ Help") ?? -1;
     const right = lines[top]?.indexOf("╮", left) ?? -1;
     expect([top > 1, bottom > top, left > 1, right > left]).toEqual([true, true, true, true]);
     // A blank cell each side of every row of it, and blank rows above and below it.

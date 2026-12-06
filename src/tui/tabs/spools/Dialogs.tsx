@@ -37,6 +37,7 @@ import {
   type Dialog as SpoolsDialogState,
   type SpoolsModel,
 } from "./model.js";
+import type { AnswerDialog } from "./sync.js";
 
 /** "1000 g on a 189 g spool", leaving out what the spool doesn't know. */
 export function weightSummary(labelWeight: number | null, coreWeight: number | null): string {
@@ -339,6 +340,60 @@ function ChooseBody({
   );
 }
 
+/** A sync question's answers (the one given marked), what the highlighted one does, or its note's field. */
+function AnswerBody({
+  dialog,
+  width,
+  listHeight,
+}: {
+  dialog: AnswerDialog;
+  width: number;
+  listHeight: number;
+}) {
+  if (dialog.searching) return <Busy message="Searching 3DFilamentProfiles…" />;
+  if (dialog.note)
+    return (
+      <>
+        <Prose text={dialog.note.label} width={width} color={COLORS.accent} />
+        {blank(width)}
+        <Box flexDirection="row">
+          <Line segments={[{ text: "Note  ", color: COLORS.muted }]} width={6} />
+          <TextField
+            value={dialog.note.text.value}
+            cursor={dialog.note.text.cursor}
+            focused
+            placeholder="optional, e.g. the nearest 3DFP has"
+            width={width - 6}
+          />
+        </Box>
+        {blank(width)}
+        <Prose text="Kept in the new 3DFP spool's notes." width={width} />
+      </>
+    );
+  const current = dialog.current ? JSON.stringify({ ...dialog.current, note: "" }) : null;
+  const rows: ListRow[] = dialog.options.map((option, index) => ({
+    key: String(index),
+    ticked:
+      option.action.kind === "answer" &&
+      JSON.stringify({ ...option.action.answer, note: "" }) === current,
+    cells: [{ text: option.label, grow: true }],
+  }));
+  const detail = dialog.options[dialog.cursor]?.detail ?? "";
+  return (
+    <>
+      <List
+        rows={rows}
+        cursor={dialog.cursor}
+        height={Math.max(1, Math.min(rows.length, listHeight))}
+        width={width}
+        marker="radio"
+      />
+      {blank(width)}
+      <Prose text={detail} width={width} />
+    </>
+  );
+}
+
 function title(dialog: SpoolsDialogState): string {
   switch (dialog.kind) {
     case "count":
@@ -350,6 +405,8 @@ function title(dialog: SpoolsDialogState): string {
       return `Barcode ${dialog.barcode}`;
     case "choose":
       return `Which filament is ${dialog.barcode}?`;
+    case "answer":
+      return dialog.title;
   }
 }
 
@@ -393,6 +450,15 @@ export function SpoolsDialog({
           listHeight={dialogRows(ctx.bodyRows) - DIALOG_CHROME - prose}
         />
       );
+      break;
+    }
+    case "answer": {
+      // Under the list: a blank and the highlighted answer's detail (two lines when wrapped).
+      const below = 3;
+      const room = dialogRows(ctx.bodyRows) - DIALOG_CHROME - below;
+      if (dialog.options.length > room && !dialog.note)
+        note = listPosition(dialog.cursor, dialog.options.length);
+      body = <AnswerBody dialog={dialog} width={inner} listHeight={room} />;
       break;
     }
   }

@@ -32,6 +32,19 @@ import { consoleProblem } from "../settings/connection.js";
 import { addCopiesCmd, loadBarcodesCmd, rememberBarcodeCmd } from "./cmds.js";
 import { consoleConnection, consoleUrl, consoleValue, SORT_NAMES } from "./data.js";
 import { pasted, textState } from "./local.js";
+import {
+  type AnswerDialog,
+  answerHints,
+  answerKey,
+  onSyncMsg,
+  openSync,
+  PAGE_BAR,
+  type SyncPage,
+  syncHints,
+  syncKey,
+  syncPage,
+} from "./sync.js";
+import type { SyncCmdMsg } from "./syncCmds.js";
 
 /** The most copies one dialog adds. */
 export const MAX_COPIES = 8;
@@ -51,7 +64,7 @@ const STACK_ROWS = 16;
 
 /** Narrow but tall enough: the highlighted spool's compact detail sits under the list. */
 export function stacksDetail(ctx: Ctx): boolean {
-  return !isWide(ctx) && ctx.bodyRows >= STACK_ROWS;
+  return !isWide(ctx) && ctx.bodyRows - PAGE_BAR >= STACK_ROWS;
 }
 
 /** A barcode to scan or type. pending holds a scan made before the known barcodes were read. */
@@ -97,7 +110,10 @@ export interface CountDialog {
   url: string;
 }
 
-export type Dialog = ScanDialog | KnownDialog | ChooseDialog | CountDialog;
+export type Dialog = ScanDialog | KnownDialog | ChooseDialog | CountDialog | AnswerDialog;
+
+/** The tab's pages: the console's spools, and the 3DFP sync. */
+export type SpoolsPage = "console" | "sync";
 
 /** What a copy run was, kept until it reports (its dialog may be closed by then). */
 interface RunInfo {
@@ -107,6 +123,8 @@ interface RunInfo {
 }
 
 export interface SpoolsModel {
+  page: SpoolsPage;
+  sync: SyncPage;
   /** The highlighted spool, kept across reloads, filters and sorts; cursor is the fallback place. */
   cursorId: string | null;
   cursor: number;
@@ -137,9 +155,11 @@ export type SpoolsMsg =
       error: string;
       exitCode?: 1 | 2;
     }
-  | { type: "spools/command"; action: SpoolsAction };
+  | { type: "spools/command"; action: SpoolsAction }
+  | { type: "spools/syncApply" }
+  | SyncCmdMsg;
 
-export type SpoolsAction = "reload" | "scan" | "labels" | "more" | "sort";
+export type SpoolsAction = "reload" | "scan" | "labels" | "more" | "sort" | "sync";
 
 /** What the tab body shows, from the settings and the console resource. */
 export type SpoolsScreen =
@@ -167,6 +187,8 @@ export function spoolsScreen(ctx: Ctx): SpoolsScreen {
 
 export function init(ctx: Ctx, _start: StartOptions): Step<SpoolsModel> {
   const model: SpoolsModel = {
+    page: "console",
+    sync: syncPage(),
     cursorId: null,
     cursor: 0,
     filter: textState(""),
@@ -206,7 +228,10 @@ export function cursorIndex(model: SpoolsModel, rows: InventoryRow[]): number {
 }
 
 function listRows(ctx: Ctx): number {
-  return Math.max(1, ctx.bodyRows - LIST_CHROME - (stacksDetail(ctx) ? COMPACT_DETAIL : 0));
+  return Math.max(
+    1,
+    ctx.bodyRows - PAGE_BAR - LIST_CHROME - (stacksDetail(ctx) ? COMPACT_DETAIL : 0),
+  );
 }
 
 /** The model with its cursor on rows[index] (or where the cursor's spool now is). */
@@ -304,7 +329,7 @@ function nextSort(sort: InventorySort): InventorySort {
 
 /** A palette command can come from another tab: a dialog it opens needs this tab in front. */
 function shown([model, cmds]: Step<SpoolsModel>): Step<SpoolsModel> {
-  return model.dialog
+  return model.dialog || model.page === "sync"
     ? [model, [send<AppMsg>({ type: "app/switchTab", tab: "spools" }), ...cmds]]
     : [model, cmds];
 }
@@ -312,6 +337,7 @@ function shown([model, cmds]: Step<SpoolsModel>): Step<SpoolsModel> {
 function act(model: SpoolsModel, action: SpoolsAction, ctx: Ctx): Step<SpoolsModel> {
   const screen = spoolsScreen(ctx);
   if (screen.kind === "unset") return [model, []];
+  if (action === "sync") return shown(openSync(model, ctx));
   if (action === "reload") return [model, [send(...reloadMsgs)]];
   if (screen.kind !== "list") return [model, []];
   switch (action) {
@@ -616,11 +642,15 @@ function dialogKey(model: SpoolsModel, dialog: Dialog, key: KeyPress, ctx: Ctx):
       return chooseKey(model, dialog, key);
     case "count":
       return countKey(model, dialog, key, ctx);
+    case "answer":
+      return answerKey(model, dialog, key);
   }
 }
 
 function onKey(model: SpoolsModel, key: KeyPress, ctx: Ctx): Step<SpoolsModel> {
   if (model.dialog) return dialogKey(model, model.dialog, key, ctx);
+  if (model.page === "sync") return syncKey(model, key, ctx);
+  if (key.name === "right" && !model.filtering) return openSync(model, ctx);
   const screen = spoolsScreen(ctx);
   if (screen.kind !== "list") return emptyKey(model, screen, key, ctx);
   return model.filtering ? filterKey(model, key, ctx) : listKey(model, key, ctx);
@@ -708,6 +738,8 @@ function onMsg(model: SpoolsModel, msg: SpoolsMsg, ctx: Ctx): Step<SpoolsModel> 
     }
     case "spools/command":
       return act(model, msg.action, ctx);
+    default:
+      return onSyncMsg(model, msg, ctx);
   }
 }
 
@@ -720,7 +752,15 @@ export function update(model: SpoolsModel, msg: AppMsg | TabMsg, ctx: Ctx): Step
       // The shell only sends a paste while capturesText: it's typed text, a scanner's burst included.
       return capturesText(model) ? onKey(model, pasted(m.text), ctx) : [model, []];
     case "app/switchTab":
-      return m.focus && !model.dialog ? focusSpool(model, m.focus, ctx) : [model, []];
+      if (!m.focus || model.dialog) return [model, []];
+      // "3dfp" opens the sync page; "3dfp:12,13" plans those spools alone (A5).
+      if (m.focus === "3dfp" || m.focus.startsWith("3dfp:"))
+        return openSync(
+          model,
+          ctx,
+          m.focus === "3dfp" ? undefined : m.focus.slice(5).split(",").filter(Boolean),
+        );
+      return focusSpool({ ...model, page: "console" }, m.focus, ctx);
     case "app/loaded": {
       if (m.resource !== "console") return [model, []];
       const loaded: Ctx = {
@@ -739,7 +779,11 @@ export function update(model: SpoolsModel, msg: AppMsg | TabMsg, ctx: Ctx): Step
 }
 
 export function capturesText(model: SpoolsModel): boolean {
-  return model.filtering || model.dialog?.kind === "scan";
+  if (model.dialog)
+    return (
+      model.dialog.kind === "scan" || (model.dialog.kind === "answer" && model.dialog.note !== null)
+    );
+  return model.page === "console" && model.filtering;
 }
 
 /** A dialog of the tab's own is open: its keys are what work, q and tab included. */
@@ -749,6 +793,7 @@ export function modal(model: SpoolsModel): boolean {
 
 /** What's being written: copies still being added (their dialog may be hidden), or a barcode being saved. */
 export function busy(model: SpoolsModel): string | null {
+  if (model.sync.applying) return "Syncing with 3DFilamentProfiles";
   const run = Object.values(model.runs)[0];
   if (run) return `Adding ${plural(run.count, "spool")} of ${run.name} to SpoolEase`;
   if (model.dialog?.kind === "choose" && model.dialog.saving)
@@ -782,6 +827,8 @@ export function dialogHints(dialog: Dialog): Hint[] {
         { keys: "enter", label: "this filament", primary: true },
         { keys: "esc", label: "scan again", primary: true },
       ];
+    case "answer":
+      return answerHints(dialog);
     case "count": {
       const back = dialog.back ? "scan again" : "back";
       if (dialog.phase === "running") return [{ keys: "esc", label: "hide", primary: true }];
@@ -805,8 +852,16 @@ export function dialogHints(dialog: Dialog): Hint[] {
   }
 }
 
+const SYNC_PAGE: Hint = { keys: "→", label: "3DFP sync" };
+
 export function hints(model: SpoolsModel, ctx: Ctx): Hint[] {
   if (model.dialog) return dialogHints(model.dialog);
+  if (model.page === "sync") return syncHints(model, ctx);
+  const sync = !model.filtering && consoleConnection(ctx.values) ? [SYNC_PAGE] : [];
+  return [...consoleHints(model, ctx), ...sync];
+}
+
+function consoleHints(model: SpoolsModel, ctx: Ctx): Hint[] {
   const screen = spoolsScreen(ctx);
   switch (screen.kind) {
     case "unset":
@@ -894,6 +949,7 @@ export function commands(model: SpoolsModel, ctx: Ctx): PaletteCommand[] {
       : []),
     ...(row?.spool.slicerFilament ? [command("More spools like this one", "more", "+")] : []),
     command("Sort spools", "sort", "s"),
+    command("Sync with 3DFilamentProfiles", "sync", "→"),
     ...(problems > 0
       ? [
           {

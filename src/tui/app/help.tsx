@@ -22,7 +22,7 @@ import { closeThen, type ShellOverlay } from "./messages.js";
 /** One paragraph per tab: what it is for. */
 export const TAB_ABOUT: Record<TabId, string> = {
   spools:
-    "Your spools on the SpoolEase console: what's left of each, what's running low and where it is. Print labels for the ticked spools, add more spools like one you have, or scan a barcode to add the spool it belongs to.",
+    "Your spools on the SpoolEase console: what's left of each, what's running low and where it is. Print labels for the ticked spools, add more spools like one you have, or scan a barcode to add the spool it belongs to. The 3DFP sync page (→) pairs them with your 3DFilamentProfiles spools and keeps 3DFP's weights current: answer what it asks, see every change and the API calls it costs, then apply.",
   add: "Add filaments from SpoolmanDB or a file: pick brand, material and color, see what would be written, then write the BambuStudio presets, SpoolEase's custom filaments and the new spools in one go. Spools you keep on 3DFilamentProfiles are a source too: importing one writes the same and links the two.",
   presets:
     "Your own BambuStudio filament presets, grouped by filament ID. Open one to change its settings; you see every change, and every preset it saves to, before anything is written.",

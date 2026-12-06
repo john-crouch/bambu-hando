@@ -1,11 +1,14 @@
 // ABOUTME: What `bambu-hando 3dfp sync` and the TUI's 3DFP sync page share: reading both sides and the link book, planning
 // ABOUTME: (reading the 3DFP tags a plan needs, a call each), and applying a plan, then saving the links it leaves.
 
+import type { QuotaState } from "./apiQuota.js";
 import type { FilamentCatalog } from "./filamentCatalog.js";
 import type { TdfpSpool } from "./filamentProfiles.js";
 import { forgetSpools, mySpools } from "./filamentProfilesCache.js";
 import type { FilamentProfilesConnection } from "./filamentProfilesConnect.js";
+import type { Evidence } from "./spoolEvidence.js";
 import { SpoolEaseClient, type SpoolEaseConnection, type SpoolRecord } from "./spoolease.js";
+import { remainingGrams } from "./spoolInventory.js";
 import { type LinkBook, linksPath, loadBook, saveBook } from "./spoolLinks.js";
 import {
   type AppliedSync,
@@ -199,4 +202,60 @@ export async function applyPlan(
   });
   if (applied.outcomes.some((outcome) => outcome.ok || outcome.created)) await forgetSpools();
   return { applied, setAside };
+}
+
+/** A SpoolEase spool's name: brand, material, type and color. */
+export const seName = (spool: SpoolRecord): string =>
+  [spool.brand, spool.material, spool.subtype, spool.colorName].filter(Boolean).join(" ");
+
+/** A 3DFP spool's name: brand, material, type and color. */
+export const tdName = (spool: TdfpSpool): string =>
+  [spool.brand, spool.material, spool.materialType, spool.color].filter(Boolean).join(" ");
+
+/** Why a pair of several spools of one filament was made. */
+export const EVIDENCE_WHY: Record<Evidence | "rest" | "any", string> = {
+  tag: "same tag",
+  location: "same location",
+  weight: "closest weight",
+  date: "added closest to its purchase date",
+  rest: "the only one left once the others were paired",
+  any: "paired any way, as answered",
+};
+
+/** A Unix time's UTC day; null for one no date can hold. */
+const day = (seconds: number): string | null => {
+  const date = new Date(seconds * 1000);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10);
+};
+
+/** What tells a SpoolEase spool apart from others of its filament: "564 g, belongs on Shelf, added 2026-10-30". */
+export function spoolFacts(spool: SpoolRecord): string {
+  const grams = remainingGrams(spool);
+  const added = spool.addedTime === null ? null : day(spool.addedTime);
+  return [
+    grams === null ? "weight unknown" : `${grams} g`,
+    spool.assignedLocation ? `belongs on ${spool.assignedLocation}` : null,
+    added ? `added ${added}` : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/** What tells a 3DFP spool apart from others of its filament: "564 g, on Shelf, bought 2026-10-28". */
+export function tdfpFacts(tdfp: TdfpSpool): string {
+  const bought = tdfp.spoolProperties?.purchase_date;
+  return [
+    `${tdfp.remainingGrams} g`,
+    tdfp.location ? `on ${tdfp.location}` : null,
+    typeof bought === "string" && bought ? `bought ${bought.slice(0, 10)}` : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/** "898 of 1000 left this month", or null before the first call. */
+export function quotaLeft(quota: QuotaState): string | null {
+  return quota.remaining === null || quota.limit === null
+    ? null
+    : `${quota.exact ? "" : "about "}${quota.remaining} of ${quota.limit} left this month`;
 }
