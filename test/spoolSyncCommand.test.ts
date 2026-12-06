@@ -730,7 +730,7 @@ describe("bambu-hando 3dfp sync", () => {
     it("shows what tells them apart, and pairs them any way with --pair-any", async () => {
       spoolease.spools = [
         seSpool({ id: "1", tag_id: "", assigned_location: "Shelf" }),
-        seSpool({ id: "2", tag_id: "", weight_current: "755" }),
+        seSpool({ id: "2", tag_id: "", weight_current: "755", added_time: "99999999999999999" }),
       ];
       tdfp.spools = [
         serverSpool({ short_code: "ABC123", remaining_grams: 564, location: "Shelf" }),

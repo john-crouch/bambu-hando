@@ -269,7 +269,11 @@ const EVIDENCE_WHY: Record<Evidence | "rest" | "any", string> = {
   any: "paired any way, as answered",
 };
 
-const day = (seconds: number): string => new Date(seconds * 1000).toISOString().slice(0, 10);
+/** A Unix time's UTC day; null for one no date can hold. */
+const day = (seconds: number): string | null => {
+  const date = new Date(seconds * 1000);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10);
+};
 
 /** What could tell a spool and the 3DFP spools that fit it apart: weights, locations, dates. */
 function evidenceLine(spool: SpoolRecord, candidates: readonly TdfpSpool[]): string {
@@ -277,7 +281,7 @@ function evidenceLine(spool: SpoolRecord, candidates: readonly TdfpSpool[]): str
   const own = [
     grams === null ? "weight unknown" : `${grams} g`,
     spool.assignedLocation ? `belongs on ${spool.assignedLocation}` : null,
-    spool.addedTime !== null ? `added ${day(spool.addedTime)}` : null,
+    spool.addedTime !== null && day(spool.addedTime) ? `added ${day(spool.addedTime)}` : null,
   ];
   const theirs = candidates.map((tdfp) => {
     const bought = tdfp.spoolProperties?.purchase_date;
