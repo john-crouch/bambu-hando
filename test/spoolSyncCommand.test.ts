@@ -570,6 +570,68 @@ describe("bambu-hando 3dfp sync", () => {
     });
   });
 
+  it("asks when a linked spool's filament changes, and keeps the link with --keep", async () => {
+    await sync("--yes");
+    spoolease.spools = [seSpool({ slicer_filament: "P9" })];
+    const asked = await sync("--yes");
+    expect(asked.stdout).toContain(
+      [
+        "Choose    #1 Sunlu PETG 2.0 Vivid Yellow ↔ ABC123 Sunlu PETG Vivid Yellow: the filament changed since they were linked (SpoolEase's custom filament P4840583 → P9)",
+        "          --keep 1: the link is right; --forget 1: unlink them, they're different filaments",
+      ].join("\n"),
+    );
+    expect(await savedLinks()).toMatchObject([{ spoolease: "1", tdfp: "ABC123" }]);
+
+    await sync("--yes", "--keep", "1");
+    expect((await savedBook()).filaments).toEqual([
+      { code: "P4840583", filamentId: 101, how: "linked", at: "2026-11-15T13:00:00.000Z" },
+      { code: "P9", filamentId: 101, how: "answered", at: "2026-11-15T13:00:00.000Z" },
+    ]);
+    expect(await savedLinks()).toMatchObject([{ fingerprint: { slicerFilament: "P9" } }]);
+    expect((await sync("--yes")).stdout).toMatch(/\nNothing to change\.\n$/);
+  });
+
+  it("replaces a 3DFP spool whose filament changed with --replace: a new spool, the old at 0 g", async () => {
+    await sync("--yes");
+    tdfp.spools = [
+      serverSpool({
+        filament_id: 202,
+        remaining_grams: 564,
+        bambu_tag_id: "04A1B2C3D4E5F6",
+        external_id: "spoolease:1",
+      }),
+    ];
+    const asked = await sync("--dry-run", "--refresh");
+    expect(asked.stdout).toContain(
+      "--keep 1: the link is right; --replace 1: a new 3DFP spool of #101 for it, ABC123 set to 0 g (2 API calls); --forget 1: unlink them, they're different filaments",
+    );
+    const before = writes().length;
+    const { code, stdout } = await sync("--yes", "--replace", "1");
+    expect(code).toBe(0);
+    expect(stdout).toContain(
+      "Replace   #1 Sunlu PETG 2.0 Vivid Yellow ↔ ABC123: a new 3DFP spool of filament #101 at 564 g, with its tag; ABC123 set to 0 g",
+    );
+    expect(writes().slice(before)).toEqual([
+      [
+        "POST",
+        "/api/v1/my/spools",
+        {
+          filament_id: 101,
+          remaining_grams: 564,
+          bambu_tag_id: "04A1B2C3D4E5F6",
+          external_id: "spoolease:1",
+          notes: "replaces ABC123",
+        },
+      ],
+      [
+        "PATCH",
+        "/api/v1/my/spools",
+        [{ short_code: "ABC123", remaining_grams: 0, external_id: null }],
+      ],
+    ]);
+    expect(await savedLinks()).toMatchObject([{ spoolease: "1", tdfp: "NEW001" }]);
+  });
+
   it("refuses an answer no question asks for", async () => {
     expect(await sync("--dry-run", "--used-up", "1")).toMatchObject({
       code: 2,

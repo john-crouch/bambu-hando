@@ -71,7 +71,11 @@ Options:
 
 Answers to the plan's questions (each repeatable, each named on its question):
   --used-up <id>             Spool <id>, deleted in SpoolEase, was used up: 3DFP's goes to 0 g
-  --keep <id>                Spool <id>, deleted in SpoolEase: keep 3DFP's as it is, unlinked
+  --keep <id>                Spool <id>, deleted in SpoolEase: keep 3DFP's as it is, unlinked;
+                             or spool <id>, whose filament changed: keep its link
+  --replace <id>             Spool <id>, whose filament changed: a new 3DFP spool of its
+                             filament replaces the linked one, which is set to 0 g
+  --forget <id>              Spool <id>, whose filament changed: unlink it, as another filament
   --restore <id>             Bring back what was deleted: add spool <id> to 3DFP again, or
                              unlink a spool deleted in SpoolEase by mistake, to import it back
   --local <id>               Keep spool <id> off 3DFP: one deleted on 3DFP stays on
@@ -104,6 +108,8 @@ const OPTIONS = {
   keep: { type: "string", multiple: true },
   restore: { type: "string", multiple: true },
   local: { type: "string", multiple: true },
+  replace: { type: "string", multiple: true },
+  forget: { type: "string", multiple: true },
   distinct: { type: "string", multiple: true },
   same: { type: "string", multiple: true },
   note: { type: "string", multiple: true },
@@ -196,6 +202,8 @@ function parseChoices(values: SyncValues): SyncChoices {
     keep: ids(values.keep, "keep"),
     restore: ids(values.restore, "restore"),
     local: ids(values.local, "local"),
+    replace: ids(values.replace, "replace"),
+    forget: ids(values.forget, "forget"),
   };
 }
 
@@ -271,6 +279,7 @@ function rowLines(row: SyncRow): string[] {
       "spoolease-gone": `SpoolEase has no spool #${row.link.spoolease} any more`,
       "tdfp-gone": `3DFilamentProfiles has no spool ${row.link.tdfp} any more`,
       "used-up": `SpoolEase has no spool #${row.link.spoolease} any more, used up`,
+      forgotten: "different filaments, as answered",
     }[row.reason];
     const written = [
       row.patch?.remainingGrams === 0 ? "set to 0 g on 3DFP" : null,
@@ -290,6 +299,46 @@ function rowLines(row: SyncRow): string[] {
       labelled("Choose", `#${id} ↔ ${row.tdfp.shortCode} ${tdName(row.tdfp)}: ${what} (${left})`),
       indented(
         `--used-up ${id}: used up or given away (3DFP set to 0 g); --restore ${id}: deleted by mistake (then \`bambu-hando 3dfp import ${row.tdfp.shortCode}\`); --keep ${id}: keep 3DFP's as it is`,
+      ),
+    ];
+  }
+  if (row.kind === "changed") {
+    const id = row.spool.id;
+    const print = row.link.fingerprint;
+    const code = row.spool.slicerFilament || "none";
+    const changes = [
+      print.slicerFilament !== null && print.slicerFilament !== row.spool.slicerFilament
+        ? `SpoolEase's custom filament ${print.slicerFilament} → ${code}`
+        : null,
+      print.filamentId !== null && print.filamentId !== row.tdfp.filamentId
+        ? `3DFP's filament #${print.filamentId} → #${row.tdfp.filamentId}`
+        : null,
+    ].filter(Boolean);
+    const why =
+      row.expected !== null && changes.length === 0
+        ? `custom filament ${code} is 3DFP filament #${row.expected}, this 3DFP spool #${row.tdfp.filamentId}`
+        : `the filament changed since they were linked (${changes.join("; ")})`;
+    const replace =
+      row.replaceWith === null
+        ? ""
+        : `; --replace ${id}: a new 3DFP spool of #${row.replaceWith} for it, ${row.tdfp.shortCode} set to 0 g (2 API calls)`;
+    return [
+      labelled("Choose", `${se(row.spool)} ↔ ${row.tdfp.shortCode} ${tdName(row.tdfp)}: ${why}`),
+      indented(
+        `--keep ${id}: the link is right${replace}; --forget ${id}: unlink them, they're different filaments`,
+      ),
+    ];
+  }
+  if (row.kind === "replace") {
+    const as = row.filament
+      ? `#${row.filament.id} ${filamentName(row.filament)}`
+      : `filament #${row.filamentId}`;
+    const grams = row.grams === null ? "at the filament's own weight" : `at ${row.grams} g`;
+    const note = row.note ? `, notes "${row.note}"` : "";
+    return [
+      labelled(
+        "Replace",
+        `${se(row.spool)} ↔ ${row.old.shortCode}: a new 3DFP spool of ${as} ${grams}${row.tag ? ", with its tag" : ""}${note}; ${row.old.shortCode} set to 0 g`,
       ),
     ];
   }
@@ -524,9 +573,11 @@ async function planAndApply(
         ? `#${row.spool.id} ↔ ${row.tdfp.shortCode}`
         : row.kind === "add"
           ? `#${row.spool.id}`
-          : row.kind === "unlinked"
-            ? `#${row.link.spoolease} ↔ ${row.link.tdfp}`
-            : "";
+          : row.kind === "replace"
+            ? `#${row.spool.id} ↔ ${row.old.shortCode}`
+            : row.kind === "unlinked"
+              ? `#${row.link.spoolease} ↔ ${row.link.tdfp}`
+              : "";
     failures.push(labelled("Failed", `${what}: ${outcome.error}`));
   });
   reportSetAside(await saveApplied(applied), io);

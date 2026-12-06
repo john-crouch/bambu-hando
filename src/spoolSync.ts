@@ -208,8 +208,11 @@ export type SyncRow =
       link: SpoolLink;
       spool: SpoolRecord | null;
       tdfp: TdfpSpool | null;
-      /** used-up: SpoolEase's spool is gone with (next to) nothing left, so 3DFP's is set to 0 g. */
-      reason: "asked" | "replaced" | "spoolease-gone" | "tdfp-gone" | "used-up";
+      /**
+       * used-up: SpoolEase's spool is gone with (next to) nothing left, so 3DFP's is set to 0 g; forgotten: answered
+       * as two different filaments.
+       */
+      reason: "asked" | "replaced" | "spoolease-gone" | "tdfp-gone" | "used-up" | "forgotten";
       /** Clears the 3DFP spool's external_id when it still names this SpoolEase spool, so no sync relinks them. */
       patch: SpoolPatch | null;
     }
@@ -239,6 +242,34 @@ export type SyncRow =
       tdfp: TdfpSpool;
       grams: number | null;
       reused: SpoolRecord | null;
+    }
+  /**
+   * A question: the linked pair's filament changed on one side since the link was made, or disagrees with the CSV
+   * code's filament link (`expected`), in a way the filament links don't explain (C5). The link stays until it's
+   * answered; `replaceWith` is the filament a replacement 3DFP spool would be, when one is known.
+   */
+  | {
+      kind: "changed";
+      spool: SpoolRecord;
+      tdfp: TdfpSpool;
+      link: SpoolLink;
+      expected: number | null;
+      replaceWith: number | null;
+    }
+  /**
+   * A new 3DFP spool of `filamentId` replacing the linked one (`old`), which is set to 0 g: 3DFP can't change a spool's
+   * filament. Two calls.
+   */
+  | {
+      kind: "replace";
+      spool: SpoolRecord;
+      old: TdfpSpool;
+      link: SpoolLink;
+      filamentId: number;
+      filament: TdfpFilament | null;
+      grams: number | null;
+      tag: string | null;
+      note?: string;
     }
   /** A question: the 3DFP spool this one was linked to was deleted, with filament left on SpoolEase's. */
   | { kind: "tdfp-deleted"; spool: SpoolRecord; grams: number | null }
@@ -277,8 +308,15 @@ export interface SyncChoices {
   unlink?: Set<string>;
   /** SpoolEase ids of linked spools deleted in SpoolEase: used up, so 3DFP's goes to 0 g. */
   usedUp?: Set<string>;
-  /** SpoolEase ids of linked spools deleted in SpoolEase: 3DFP's is kept as it is, unlinked. */
+  /**
+   * SpoolEase ids: a linked spool deleted in SpoolEase whose 3DFP spool is kept as it is, unlinked; or a linked pair
+   * whose filament changed that stays linked, the filament link following what both show.
+   */
   keep?: Set<string>;
+  /** SpoolEase ids of linked pairs whose filament changed: a new 3DFP spool of the right filament replaces the old. */
+  replace?: Set<string>;
+  /** SpoolEase ids of linked pairs whose filament changed: unlinked, remembered as different filaments. */
+  forget?: Set<string>;
   /**
    * SpoolEase ids whose other side was deleted, to bring back: a spool deleted on 3DFP is added again; one deleted in
    * SpoolEase is unlinked, its 3DFP spool offered for `3dfp import`.
@@ -293,7 +331,7 @@ export interface SyncChoices {
   distinct?: Map<string, string>;
   /** SpoolEase id → 3DFP filament id: the spool's custom filament (CSV code) is that filament. */
   same?: Map<string, number>;
-  /** SpoolEase id → notes for the 3DFP spool it's added as. */
+  /** SpoolEase id → notes for the 3DFP spool it's added as, or replaced with. */
   notes?: Map<string, string>;
 }
 
@@ -328,13 +366,16 @@ export function planCalls(rows: SyncRow[]): number {
     (row) => (row.kind === "linked" || row.kind === "unlinked") && row.patch,
   ).length;
   const adds = rows.filter((row) => row.kind === "add").length;
-  return Math.ceil(updates / MAX_BULK_UPDATES) + adds;
+  // A replacement's add, then its own update of the old spool once the add went through.
+  const replaces = rows.filter((row) => row.kind === "replace").length;
+  return Math.ceil(updates / MAX_BULK_UPDATES) + adds + 2 * replaces;
 }
 
 function rowChanges(row: SyncRow): boolean {
   return (
     (row.kind === "linked" && (row.before === null || row.patch !== null)) ||
     row.kind === "add" ||
+    row.kind === "replace" ||
     row.kind === "unlinked" ||
     (row.kind === "settled" && row.answered)
   );
@@ -432,6 +473,8 @@ const ANSWER_FLAGS = {
   keep: "keep",
   restore: "restore",
   local: "local",
+  replace: "replace",
+  forget: "forget",
 } as const satisfies Partial<Record<keyof SyncChoices, string>>;
 
 /**
@@ -603,8 +646,82 @@ export function planSync(input: SyncInput): SyncPlan {
             ? "tdfp-gone"
             : null;
     if (reason === null && spool && tdfp) {
-      bySpool.set(spool.id, linkedRow(spool, tdfp, link, "kept", input.now));
       takenCodes.add(tdfp.shortCode);
+      // Same filament still? The fingerprint says what each side was; the CSV code's filament link what it should be.
+      const code = spool.slicerFilament;
+      const print = link.fingerprint;
+      const filamentId = knownFilament(tdfp.filamentId);
+      const expected = code ? filamentLinks.get(code)?.filamentId : undefined;
+      const changed =
+        (print.slicerFilament !== null && code !== print.slicerFilament) ||
+        (print.filamentId !== null &&
+          filamentId !== null &&
+          !sameFilament(print.filamentId, filamentId));
+      const fits =
+        expected !== undefined && filamentId !== null
+          ? sameFilament(expected, filamentId)
+          : !changed;
+      if (fits || answering.take("keep", spool.id)) {
+        if (!fits && code && filamentId !== null)
+          filamentLinks.set(code, {
+            code,
+            filamentId,
+            how: "answered",
+            at: input.now.toISOString(),
+          });
+        bySpool.set(spool.id, linkedRow(spool, tdfp, link, "kept", input.now));
+        continue;
+      }
+      // A replacement is the code's linked filament, else, while the code is the one linked, the filament it was.
+      const was =
+        expected ??
+        (print.slicerFilament === null || print.slicerFilament === code
+          ? (print.filamentId ?? undefined)
+          : undefined);
+      const replaceWith =
+        was !== undefined && (filamentId === null || !sameFilament(was, filamentId)) ? was : null;
+      if (answering.take("replace", spool.id)) {
+        if (replaceWith === null)
+          throw new SyncPlanError(
+            `#${spool.id}: no 3DFP filament is known for its custom filament ${code}: --forget ${spool.id}, then --add ${spool.id}=<filament>`,
+          );
+        const left = remainingGrams(spool);
+        bySpool.set(spool.id, {
+          kind: "replace",
+          spool,
+          old: tdfp,
+          link,
+          filamentId: replaceWith,
+          filament: input.filamentById?.(replaceWith) ?? null,
+          grams: left === null ? null : Math.min(MAX_GRAMS, left),
+          tag: spool.tagId || null,
+        });
+        answers.give("used-up", tdfpKey(tdfp.shortCode), input.now);
+        continue;
+      }
+      if (answering.take("forget", spool.id)) {
+        takenCodes.delete(tdfp.shortCode);
+        skipped.add(spool.id);
+        dropped.push({
+          kind: "unlinked",
+          link,
+          spool: null,
+          tdfp,
+          reason: "forgotten",
+          patch: null,
+        });
+        if (code && filamentId !== null)
+          answers.give("distinct", distinctKey(code, canon(filamentId)), input.now);
+        continue;
+      }
+      bySpool.set(spool.id, {
+        kind: "changed",
+        spool,
+        tdfp,
+        link,
+        expected: expected ?? null,
+        replaceWith,
+      });
       continue;
     }
     const unlinked = (
@@ -811,7 +928,7 @@ export function planSync(input: SyncInput): SyncPlan {
 
   for (const [id, note] of choices.notes ?? []) {
     const row = bySpool.get(id);
-    if (row?.kind !== "add")
+    if (row?.kind !== "add" && row?.kind !== "replace")
       throw new SyncPlanError(`#${id} isn't added to 3DFP in this plan: --note goes with --add`);
     row.note = note;
   }
@@ -873,7 +990,7 @@ export interface AppliedSync {
 
 type LinkedRow = Extract<SyncRow, { kind: "linked" }>;
 type UpdateRow = Extract<SyncRow, { kind: "linked" | "unlinked" }> & { patch: SpoolPatch };
-type AddRow = Extract<SyncRow, { kind: "add" }>;
+type AddRow = Extract<SyncRow, { kind: "add" | "replace" }>;
 
 /** The 3DFP spool an update goes to. */
 const updateCode = (row: UpdateRow): string =>
@@ -956,11 +1073,16 @@ export async function applySync(
     });
   }
 
-  for (const row of plan.rows.filter((row): row is AddRow => row.kind === "add")) {
+  for (const row of plan.rows.filter(
+    (row): row is AddRow => row.kind === "add" || row.kind === "replace",
+  )) {
+    // A replacement that didn't go through keeps the link it was to replace.
+    const unchanged = row.kind === "replace" ? row.link : null;
     if (quotaGone) {
-      settle(row, null, { row, ok: false, error: quotaGone });
+      settle(row, unchanged, { row, ok: false, error: quotaGone });
       continue;
     }
+    const note = row.note ?? (row.kind === "replace" ? `replaces ${row.old.shortCode}` : null);
     let added: AddedSpool;
     try {
       added = await client.addSpool({
@@ -968,15 +1090,15 @@ export async function applySync(
         ...(row.grams === null ? {} : { remainingGrams: row.grams }),
         ...(row.tag ? { bambuTagId: row.tag } : {}),
         externalId: externalIdFor(row.spool.id),
-        ...(row.note ? { notes: row.note } : {}),
+        ...(note ? { notes: note } : {}),
       });
     } catch (err) {
-      settle(row, null, { row, ok: false, error: failed(err) });
+      settle(row, unchanged, { row, ok: false, error: failed(err) });
       continue;
     }
     calls += 1;
     if (!added.created) {
-      settle(row, null, { row, ok: false, error: "3DFilamentProfiles created no spool" });
+      settle(row, unchanged, { row, ok: false, error: "3DFilamentProfiles created no spool" });
       continue;
     }
     const code = added.spool.shortCode;
@@ -988,6 +1110,31 @@ export async function applySync(
       linkedAt: plan.now.toISOString(),
       fingerprint: fingerprintOf(row.spool, row.filamentId, remainingGrams(row.spool), row.grams),
     };
+    if (row.kind === "replace") {
+      // The old spool goes to 0 g, and stops naming this SpoolEase spool.
+      const old: SpoolPatch & { shortCode: string } = {
+        shortCode: row.old.shortCode,
+        remainingGrams: 0,
+        ...(row.old.externalId === externalIdFor(row.spool.id) ? { externalId: null } : {}),
+      };
+      let error: string | null = quotaGone;
+      if (!error) {
+        try {
+          const [answer] = await client.updateSpools([old]);
+          calls += 1;
+          if (answer && !answer.ok) error = answer.error;
+        } catch (err) {
+          error = failed(err);
+        }
+      }
+      settle(row, link, {
+        row,
+        ok: error === null,
+        error: error && `the old spool ${row.old.shortCode} wasn't set to 0 g: ${error}`,
+        created: code,
+      });
+      continue;
+    }
     settle(row, link, { row, ok: true, error: null, created: code });
   }
 
@@ -1014,10 +1161,16 @@ export async function applySync(
       if (result.link) links.push(result.link);
       outcomes.push(result.outcome);
     } else if (row.kind === "linked") links.push(row.after);
-    // An open question about a deleted spool keeps its link until it's answered.
-    else if (row.kind === "spoolease-deleted") links.push(row.link);
+    // An open question about a linked pair keeps its link until it's answered.
+    else if (row.kind === "spoolease-deleted" || row.kind === "changed") links.push(row.link);
     if (row.kind === "linked") record(row.spool, row.tdfp.filamentId, "linked");
     else if (row.kind === "add" && result?.link) record(row.spool, row.filamentId, "added");
+    else if (
+      row.kind === "replace" &&
+      result?.outcome.created &&
+      result.link?.tdfp === result.outcome.created
+    )
+      record(row.spool, row.filamentId, "added");
   }
   return {
     links,

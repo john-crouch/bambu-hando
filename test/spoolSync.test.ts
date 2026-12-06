@@ -509,7 +509,7 @@ describe("planSync", () => {
       ]);
     });
 
-    it("decides the same rows whatever the links' fingerprints hold", () => {
+    it("decides the same rows for a fingerprint that still fits as for none", () => {
       const input = {
         spoolease: [sePool(), sePool({ id: "2", colorName: "Black" })],
         tdfp: [tdSpool(), tdSpool({ shortCode: "DEF456", color: "Black" })],
@@ -517,7 +517,7 @@ describe("planSync", () => {
       const bare = plan({ ...input, links: [link()] });
       const printed = plan({
         ...input,
-        links: [link({ fingerprint: print({ slicerFilament: "OTHER", filamentId: 999 }) })],
+        links: [link({ fingerprint: print({ addedTime: null, spooleaseGrams: 1, tdfpGrams: 2 }) })],
       });
       const decisions = (rows: SyncRow[]) =>
         rows.map((row) => (row.kind === "linked" ? { ...row, before: null, after: null } : row));
