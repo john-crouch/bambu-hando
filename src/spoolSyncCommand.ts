@@ -8,7 +8,6 @@ import { errorMessage } from "./errors.js";
 import { FilamentCatalog } from "./filamentCatalog.js";
 import { filamentName } from "./filamentCatalogSync.js";
 import { FilamentProfilesError, type TdfpSpool } from "./filamentProfiles.js";
-import { forgetSpools, mySpools } from "./filamentProfilesCache.js";
 import {
   connectFilamentProfiles,
   type FilamentProfilesConnection,
@@ -17,7 +16,7 @@ import {
 import { tildePath } from "./paths.js";
 import { holdsSecret, InvalidSecretError, KEY_ARGUMENT_ERROR } from "./secrets.js";
 import type { Evidence } from "./spoolEvidence.js";
-import { SpoolEaseClient, type SpoolEaseConnection, type SpoolRecord } from "./spoolease.js";
+import type { SpoolEaseConnection, SpoolRecord } from "./spoolease.js";
 import {
   type ConsoleSettings,
   consoleSettings,
@@ -25,20 +24,23 @@ import {
   spooleaseConnectionFrom,
 } from "./spooleaseConfig.js";
 import { remainingGrams } from "./spoolInventory.js";
-import { linksPath, loadBook, NewerLinkBookError, saveBook } from "./spoolLinks.js";
+import { linksPath, NewerLinkBookError } from "./spoolLinks.js";
 import {
-  type AppliedSync,
-  applySync,
-  planSync,
   type SyncChoices,
   type SyncPlan,
   SyncPlanError,
   type SyncRow,
   type WeightVerdict,
 } from "./spoolSync.js";
-import { checkKey, KeyCheckError } from "./sync.js";
+import {
+  applyPlan,
+  outcomeTarget,
+  planReadingTags,
+  readSyncBasis,
+  tagNoteLines,
+} from "./spoolSyncSession.js";
+import { KeyCheckError } from "./sync.js";
 import { SyncLockedError, withSyncLock } from "./syncLock.js";
-import { cachedTags, readTags } from "./tdfpTags.js";
 
 export interface SyncIo {
   stdout: (text: string) => void;
@@ -139,8 +141,6 @@ const OPTIONS = {
   help: { type: "boolean", short: "h", default: false },
 } as const;
 
-/** Catalog filaments looked at when suggesting what to add a spool as. */
-const CATALOG_LOOKUP = 1000;
 /** Fitting filaments listed when there are several. */
 const SHOWN_FILAMENTS = 5;
 
@@ -597,79 +597,26 @@ async function planAndApply(
   api: FilamentProfilesConnection,
   connection: SpoolEaseConnection,
 ): Promise<number> {
-  const spoolease = new SpoolEaseClient(connection);
-  await checkKey(spoolease);
-  const seSpools = await spoolease.listSpools();
-  const listed = await mySpools(api.client, { account: api.account, refresh: values.refresh });
-  const { book, warning, linkedElsewhere } = await loadBook(
-    linksPath(),
-    api.account,
-    connection.host,
-  );
-  if (warning) io.stderr(`${warning}\n`);
-  // The links as applied, and each filament they show a CSV code is, kept beside the ones the book has.
-  const saveApplied = (applied: AppliedSync) =>
-    saveBook(linksPath(), api.account, connection.host, {
-      links: applied.links,
-      filaments: applied.filaments,
-      brandAliases: plan.brandAliases,
-      answers: plan.answers,
-    });
+  const basis = await readSyncBasis(api, connection, { refresh: values.refresh });
+  if (basis.linkWarning) io.stderr(`${basis.linkWarning}\n`);
 
   const catalog = FilamentCatalog.open();
-  const now = new Date();
-  const tags = await cachedTags(api.account, listed.spools);
-  const planWith = () =>
-    planSync({
-      spoolease: seSpools,
-      tdfp: listed.spools,
-      links: book.links,
-      answers: book.answers,
-      filaments: book.filaments,
-      brandAliases: book.brandAliases,
-      locations: book.locations,
-      tags,
-      choices,
-      filamentsFor: (spool) =>
-        catalog.search({ words: `${spool.brand} ${spool.material}` }, CATALOG_LOOKUP),
-      filamentById: (id) => catalog.get(id)?.filament ?? null,
-      canonicalFilament: (id) => catalog.get(id)?.filament.id ?? id,
-      linkedElsewhere,
-      now,
-    });
   let plan: SyncPlan;
   // Spools of one filament nothing else tells apart: their 3DFP tags are read (a call each), then planned again (A2).
-  const tagNotes: string[] = [];
+  let tagNotes: string[];
   try {
-    plan = planWith();
-    if (plan.tagReads.length) {
-      const reads = await readTags(api.client, plan.tagReads, {
-        account: api.account,
-        spools: listed.spools,
-      });
-      for (const [code, tag] of reads.tags) tags.set(code, tag);
-      if (reads.calls) {
-        const failed = reads.failed ? `, ${reads.failed} failed` : "";
-        tagNotes.push(
-          `Read the tags of ${plural(reads.read, "3DFP spool")} to tell them apart (${plural(reads.calls, "API call")}${failed}).`,
-        );
-      }
-      if (reads.stopped)
-        tagNotes.push(`Tags not read: ${reads.stopped}. The spools below stay asked.`);
-      else if (reads.left)
-        tagNotes.push(`${plural(reads.left, "more tag")} to read on the next run.`);
-      if (reads.warning) tagNotes.push(`Warning: ${reads.warning}.`);
-      if (reads.tags.size) plan = planWith();
-    }
+    const planned = await planReadingTags(api, basis, choices, catalog, new Date());
+    plan = planned.plan;
+    tagNotes = tagNoteLines(planned.reads);
   } finally {
     catalog.close();
   }
 
-  const fetched = listed.fromCache
-    ? `list from ${utcMinute(listed.fetchedAt)}: no API call`
+  const fetched = basis.fromCache
+    ? `list from ${utcMinute(basis.fetchedAt)}: no API call`
     : "1 API call";
   io.stdout(
-    `Spool sync: SpoolEase ${connection.host} (${plural(seSpools.length, "spool")}) · 3DFilamentProfiles (${plural(listed.spools.length, "spool")}, ${fetched})\n\n`,
+    `Spool sync: SpoolEase ${connection.host} (${plural(basis.spoolease.length, "spool")}) · 3DFilamentProfiles (${plural(basis.tdfp.length, "spool")}, ${fetched})\n\n`,
   );
   if (tagNotes.length) io.stdout(`${tagNotes.join("\n")}\n\n`);
   if (choices.only) {
@@ -680,8 +627,7 @@ async function planAndApply(
   if (lines.length) io.stdout(`${lines.join("\n")}\n\n`);
 
   if (plan.changes === 0) {
-    if (!values["dry-run"])
-      reportSetAside(await saveApplied(await applySync(plan, api.client)), io);
+    if (!values["dry-run"]) reportSetAside((await applyPlan(api, basis, plan)).setAside, io);
     io.stdout("Nothing to change.\n");
     return 0;
   }
@@ -704,27 +650,12 @@ async function planAndApply(
     }
   }
 
-  await api.ledger.ensure(plan.calls);
   const failures: string[] = [];
-  const applied = await applySync(plan, api.client, (outcome) => {
-    if (outcome.ok) return;
-    const row = outcome.row;
-    const what =
-      row.kind === "linked"
-        ? `#${row.spool.id} ↔ ${row.tdfp.shortCode}`
-        : row.kind === "add"
-          ? `#${row.spool.id}`
-          : row.kind === "replace"
-            ? `#${row.spool.id} ↔ ${row.old.shortCode}`
-            : row.kind === "zero"
-              ? row.tdfp.shortCode
-              : row.kind === "unlinked"
-                ? `#${row.link.spoolease} ↔ ${row.link.tdfp}`
-                : "";
-    failures.push(labelled("Failed", `${what}: ${outcome.error}`));
+  const { applied, setAside } = await applyPlan(api, basis, plan, (outcome) => {
+    if (!outcome.ok)
+      failures.push(labelled("Failed", `${outcomeTarget(outcome.row)}: ${outcome.error}`));
   });
-  reportSetAside(await saveApplied(applied), io);
-  if (applied.outcomes.some((outcome) => outcome.ok || outcome.created)) await forgetSpools();
+  reportSetAside(setAside, io);
 
   const calls = applied.calls;
   const done = plan.changes - failures.length;
