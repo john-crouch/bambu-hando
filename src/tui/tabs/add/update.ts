@@ -1218,6 +1218,18 @@ function runKey(model: AddModel, key: KeyPress, ctx: Ctx): Result {
         model,
         [send<AppMsg>({ type: "app/switchTab", tab: "spools", focus: run.spoolIds[0] ?? "" })],
       ];
+    // A5: the sync page plans the new spools alone, so they reach 3DFP now, not at the next sync.
+    if (typedLetter === "p" && run.spoolIds.length > 0)
+      return [
+        model,
+        [
+          send<AppMsg>({
+            type: "app/switchTab",
+            tab: "spools",
+            focus: `3dfp:${run.spoolIds.join(",")}`,
+          }),
+        ],
+      ];
     if (typedLetter === "n" || key.name === "enter" || key.name === "esc")
       return none(startOver(model));
     return none(model);
@@ -1321,7 +1333,11 @@ export function hints(model: AddModel, ctx: Ctx): Hint[] {
         return [h("enter", "back to review", true), h("s", "fix in Settings", true)];
       return [
         ...(run.spoolIds.length > 0
-          ? [h("l", "labels", true), h("s", "see them in Spools", true)]
+          ? [
+              h("l", "labels", true),
+              h("s", "see them in Spools", true),
+              h("p", "push to 3DFP now", true),
+            ]
           : []),
         h("n", "add more", true),
       ];
