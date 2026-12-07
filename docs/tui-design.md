@@ -100,6 +100,15 @@ highlighted one), `+` more spools like this one (count dialog, then confirm), `b
 barcode → count; new → choose the filament, learned), `s` sort, `/` filter, `r` reload. Without a console:
 an empty state that sends you to Settings.
 
+Pages: **Console · 3DFP sync** (←/→; the badge counts questions left). The sync page reads SpoolEase and
+3DFilamentProfiles when opened (or on `r`) and lists the plan: questions first, then changes, then the
+rest, with the highlighted row's detail (both sides, the evidence, the answer). `enter` answers a question
+in a dialog (link a candidate, pair any way, another filament, add with a note, keep off 3DFP, used up,
+restore, keep, replace, forget; an empty suggestion offers one online search); answering plans again
+without a call. `m` edits the location map (SpoolEase assigned location → 3DFP location). `a` confirms
+with the changes, the calls and the quota, then applies after reading both sides again; a plan that
+changed meanwhile is shown, not applied.
+
 ### Add (landing without a console, or when started with --brand/--material/--match/--source)
 Pages: **Find → Weights → Review → Done**, in a page bar (Weights only when spools are created and a
 brand has several empty-spool weights). Find drills SpoolmanDB brand → material → color with `enter`/`esc`;
@@ -109,7 +118,8 @@ color list. An imported file or URL source is a root entry beside SpoolmanDB, an
 3DFilamentProfiles spools** (without an import, Find opens on SpoolmanDB's brands, the sources one `esc`
 up). Review names every target (preset folder, printers, console) and shows per row what happens; `e`
 edits a row's preset before it's written; `a` runs. The run streams statuses into the same table with a progress bar; Done summarizes and
-offers labels for the new spools.
+offers labels for the new spools (`l`), shows them in Spools (`s`), or pushes them to 3DFP now (`p`: the
+sync page planning those spools alone).
 
 The 3DFP source (`tabs/add/tdfp.ts`, `tdfpCmds.ts`, `TdfpView.tsx`, on `tdfpImportSession.ts`, which `3dfp import`
 uses too) lists the account's spools not linked to this console yet, with swatch, name and grams left; refused ones

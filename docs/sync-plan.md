@@ -113,6 +113,27 @@ Follows the `tui-ux` skill.
 - Tests: update tests with `press()`, render tests at 80x24 and 120x36, a PTY e2e run through a variant
   question.
 
+### Phase 5 as built
+
+- The sync page is a page of the Spools tab (Console · 3DFP sync, ←/→), not a tab of its own: it pairs the
+  console's spools. Opening it, or `r`, reads both sides (`spoolSyncSession.ts`, shared with `3dfp sync`:
+  the hour-cached list, the tag reads the plan needs) and plans; questions come first, then changes, then
+  the rest, with the highlighted row's detail (both sides, the evidence, the answer).
+- `enter` on a question opens its answers (`syncRows.ts` `answerOptions`); an add takes a note. Answers are
+  kept per SpoolEase spool and planned again locally (catalog only, no call); an answer the planner
+  refuses after a read is dropped and said so.
+- `a` confirms with the console, the counts, the questions left, the calls and the quota, then applies
+  under the sync lock after reading both sides again: a plan that changed meanwhile is shown instead of
+  applied (`planSignature`).
+- An empty suggestion offers "Search 3DFP online" once per spool (one call, kept in the catalog), then
+  plans again.
+- Add's Done: `p` opens the sync page on the new spools alone (`app/switchTab` focus `3dfp:<ids>`); esc
+  there plans every spool again.
+- The location map is edited on the sync page (`m`), not in Settings: the page has both sides' locations
+  read already, so offering 3DFP's costs no call. Saved to the link book under the sync lock, then the plan
+  is made again.
+- A PTY e2e runs a variant question through to an add on 3DFP.
+
 ## Phase 6: preset to spool
 
 - Check tab: presets with no spool, and "Create spool from this preset" into the Add flow at Weights
