@@ -69,7 +69,7 @@ describe("opening the 3DFP sync page", () => {
     const model = readPage();
     expect(model.sync.state).toBe("ready");
     expect(statuses(model)).toEqual(["spool:1 ambiguous", "spool:2 ambiguous"]);
-    expect(hints(model, CTX).map((hint) => hint.keys)).toEqual(["↑↓", "enter", "r", "←"]);
+    expect(hints(model, CTX).map((hint) => hint.keys)).toEqual(["↑↓", "enter", "m", "r", "←"]);
     expect(hints(model, CTX)[1]?.label).toBe("answer");
   });
 

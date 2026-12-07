@@ -147,6 +147,25 @@ describe.each(SIZES)("the 3DFP sync page at %ix%i", (columns, rows) => {
     expect(text).toContain("Note  no");
   });
 
+  it("draws the location map, then the 3DFP locations for one", () => {
+    const basis = basisOf(
+      [se("1", 500, { assignedLocation: "Dry box" }), se("2", 500, { assignedLocation: "Rack" })],
+      [td("A", 500, { location: "Cabinet" }), td("B", 500, { location: "Rack" })],
+    );
+    const map = keys(ready(ctx, readyMsg(1, basis)), ctx, "m");
+    const lines = page(map, ctx);
+    for (const line of lines) expect(textWidth(line)).toBeLessThanOrEqual(ctx.bodyColumns);
+    const text = lines.join("\n");
+    expect(text).toContain("Locations");
+    expect(text).toMatch(/Dry box +unmapped/);
+    expect(text).toContain("→ Rack (same name)");
+    const choosing = page(keys(map, ctx, "enter"), ctx).join("\n");
+    expect(choosing).toContain("Dry box on 3DFP");
+    expect(choosing).toContain("● Same name: Dry box");
+    expect(choosing).toContain("○ Cabinet");
+    expect(choosing).toContain("○ Other…");
+  });
+
   it("marks each change done or failed once applied", () => {
     const basis = basisOf([se("1", 500)], [td("A", 503)]);
     const applied = spoolsTab.update(

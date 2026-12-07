@@ -36,6 +36,9 @@ import {
   type AnswerDialog,
   answerHints,
   answerKey,
+  type LocationsDialog,
+  locationsHints,
+  locationsKey,
   onSyncMsg,
   openSync,
   PAGE_BAR,
@@ -110,7 +113,13 @@ export interface CountDialog {
   url: string;
 }
 
-export type Dialog = ScanDialog | KnownDialog | ChooseDialog | CountDialog | AnswerDialog;
+export type Dialog =
+  | ScanDialog
+  | KnownDialog
+  | ChooseDialog
+  | CountDialog
+  | AnswerDialog
+  | LocationsDialog;
 
 /** The tab's pages: the console's spools, and the 3DFP sync. */
 export type SpoolsPage = "console" | "sync";
@@ -644,6 +653,8 @@ function dialogKey(model: SpoolsModel, dialog: Dialog, key: KeyPress, ctx: Ctx):
       return countKey(model, dialog, key, ctx);
     case "answer":
       return answerKey(model, dialog, key);
+    case "locations":
+      return locationsKey(model, dialog, key);
   }
 }
 
@@ -779,9 +790,12 @@ export function update(model: SpoolsModel, msg: AppMsg | TabMsg, ctx: Ctx): Step
 }
 
 export function capturesText(model: SpoolsModel): boolean {
-  if (model.dialog)
+  const dialog = model.dialog;
+  if (dialog)
     return (
-      model.dialog.kind === "scan" || (model.dialog.kind === "answer" && model.dialog.note !== null)
+      dialog.kind === "scan" ||
+      (dialog.kind === "answer" && dialog.note !== null) ||
+      (dialog.kind === "locations" && Boolean(dialog.choosing?.other))
     );
   return model.page === "console" && model.filtering;
 }
@@ -806,7 +820,7 @@ function highlightedRow(model: SpoolsModel, ctx: Ctx): InventoryRow | undefined 
   return rows[cursorIndex(model, rows)];
 }
 
-export function dialogHints(dialog: Dialog): Hint[] {
+export function dialogHints(dialog: Dialog, model: SpoolsModel): Hint[] {
   switch (dialog.kind) {
     case "scan":
       return [
@@ -829,6 +843,8 @@ export function dialogHints(dialog: Dialog): Hint[] {
       ];
     case "answer":
       return answerHints(dialog);
+    case "locations":
+      return locationsHints(dialog, model.sync);
     case "count": {
       const back = dialog.back ? "scan again" : "back";
       if (dialog.phase === "running") return [{ keys: "esc", label: "hide", primary: true }];
@@ -855,7 +871,7 @@ export function dialogHints(dialog: Dialog): Hint[] {
 const SYNC_PAGE: Hint = { keys: "→", label: "3DFP sync" };
 
 export function hints(model: SpoolsModel, ctx: Ctx): Hint[] {
-  if (model.dialog) return dialogHints(model.dialog);
+  if (model.dialog) return dialogHints(model.dialog, model);
   if (model.page === "sync") return syncHints(model, ctx);
   const sync = !model.filtering && consoleConnection(ctx.values) ? [SYNC_PAGE] : [];
   return [...consoleHints(model, ctx), ...sync];

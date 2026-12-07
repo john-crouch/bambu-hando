@@ -13,6 +13,7 @@ import { linksPath, loadBook } from "../src/spoolLinks.js";
 import { planSignature } from "../src/spoolSyncSession.js";
 import type { AppMsg } from "../src/tui/core/types.js";
 import {
+  saveLocationsCmd,
   syncApplyCmd,
   syncPlanCmd,
   syncReadCmd,
@@ -157,6 +158,18 @@ describe("the 3DFP sync page's commands", () => {
       key: "1",
     });
     expect(tdfp.requests.length).toBe(calls);
+  });
+
+  it("saves the location map into the link book", async () => {
+    const { basis } = await read();
+    const locations = [{ spoolease: "Dry box", tdfp: "Drybox" }];
+    const messages = await runCmds([saveLocationsCmd(basis, locations)]);
+    expect(tabMsg(messages, "spools/syncLocationsSaved")).toEqual({
+      type: "spools/syncLocationsSaved",
+      locations,
+    });
+    const { book } = await loadBook(linksPath(), accountId(TEST_API_KEY), "127.0.0.1");
+    expect(book.locations).toEqual(locations);
   });
 
   it("searches 3DFP once, keeping what it finds in the local catalog", async () => {

@@ -22,11 +22,13 @@ import {
   type SyncCmdMsg,
   type SyncOutcome,
   type SyncProblem,
+  saveLocationsCmd,
   syncApplyCmd,
   syncPlanCmd,
   syncReadCmd,
   syncSearchCmd,
 } from "./syncCmds.js";
+import { locationRows, mapLocation, tdfpLocations } from "./syncLocations.js";
 import {
   type Answered,
   type AnswerOption,
@@ -72,6 +74,16 @@ export interface SyncPage {
   /** What applying the plan shown did, by row key; null until it's applied. */
   outcomes: ReadonlyMap<string, SyncOutcome> | null;
   applyError: string;
+}
+
+/** The location map: SpoolEase assigned locations, then the 3DFP location the chosen one stands for. */
+export interface LocationsDialog {
+  kind: "locations";
+  cursor: number;
+  /** Choosing for one location: same name (null), each 3DFP location read, Other… (a text field). */
+  choosing: { from: string; cursor: number; other: TextState | null } | null;
+  saving: boolean;
+  error: string;
 }
 
 /** The answer dialog: the question's answers, then a note for one that adds a 3DFP spool. */
@@ -327,6 +339,14 @@ export function syncKey(model: SpoolsModel, key: KeyPress, ctx: Ctx): Step<Spool
   switch (letter(key)) {
     case "a":
       return confirmApply(model, ctx);
+    case "m":
+      return [
+        {
+          ...model,
+          dialog: { kind: "locations", cursor: 0, choosing: null, saving: false, error: "" },
+        },
+        [],
+      ];
     case "r":
       return page.applying ? [model, []] : read(model, ctx);
     default:
@@ -407,6 +427,75 @@ export function answerKey(
         : [{ ...model, dialog: null }, []];
     }
   }
+}
+
+/** What a location can stand for on 3DFP: its own name (null), each 3DFP location read, or one typed (OTHER). */
+export const OTHER_LOCATION = "\u0000other";
+
+export function locationChoices(page: SyncPage): (string | null)[] {
+  return page.basis ? [null, ...tdfpLocations(page.basis), OTHER_LOCATION] : [];
+}
+
+function saveLocation(
+  model: SpoolsModel,
+  dialog: LocationsDialog,
+  from: string,
+  to: string | null,
+): Step<SpoolsModel> {
+  const basis = model.sync.basis;
+  if (!basis) return [model, []];
+  return [
+    { ...model, dialog: { ...dialog, saving: true, error: "" } },
+    [saveLocationsCmd(basis, mapLocation(basis.book.locations, from, to))],
+  ];
+}
+
+export function locationsKey(
+  model: SpoolsModel,
+  dialog: LocationsDialog,
+  key: KeyPress,
+): Step<SpoolsModel> {
+  if (dialog.saving || !model.sync.basis) return [model, []];
+  const withDialog = (next: LocationsDialog): Step<SpoolsModel> => [{ ...model, dialog: next }, []];
+  const choosing = dialog.choosing;
+  if (choosing?.other) {
+    if (key.name === "esc")
+      return withDialog({ ...dialog, choosing: { ...choosing, other: null } });
+    if (key.name === "enter") {
+      const typed = choosing.other.value.trim();
+      return typed ? saveLocation(model, dialog, choosing.from, typed) : [model, []];
+    }
+    const edit = editText(choosing.other, key);
+    if (!edit) return [model, []];
+    return withDialog({
+      ...dialog,
+      choosing: { ...choosing, other: { value: edit.value, cursor: edit.cursor } },
+    });
+  }
+  if (choosing) {
+    if (key.name === "esc") return withDialog({ ...dialog, choosing: null, error: "" });
+    const choices = locationChoices(model.sync);
+    const moved = moveCursor(choosing.cursor, key, choices.length, 8);
+    if (moved !== null) return withDialog({ ...dialog, choosing: { ...choosing, cursor: moved } });
+    if (key.name !== "enter") return [model, []];
+    const choice = choices[choosing.cursor];
+    if (choice === OTHER_LOCATION)
+      return withDialog({ ...dialog, choosing: { ...choosing, other: textState("") } });
+    return saveLocation(model, dialog, choosing.from, choice ?? null);
+  }
+  if (key.name === "esc") return [{ ...model, dialog: null }, []];
+  const rows = locationRows(model.sync.basis);
+  const moved = moveCursor(dialog.cursor, key, rows.length, 8);
+  if (moved !== null) return withDialog({ ...dialog, cursor: moved });
+  const row = rows[dialog.cursor];
+  if (key.name !== "enter" || !row) return [model, []];
+  const choices = locationChoices(model.sync);
+  const current = row.how === "mapped" ? choices.indexOf(row.tdfp) : 0;
+  return withDialog({
+    ...dialog,
+    error: "",
+    choosing: { from: row.spoolease, cursor: Math.max(0, current), other: null },
+  });
 }
 
 /** The question the plan asks about a SpoolEase spool now, if it asks one. */
@@ -540,6 +629,28 @@ export function onSyncMsg(
         [send<AppMsg>({ type: "app/runFinished", summary }, ...(shown ? [] : [note]))],
       ];
     }
+    case "spools/syncLocationsSaved": {
+      const basis = page.basis && {
+        ...page.basis,
+        book: { ...page.basis.book, locations: msg.locations },
+      };
+      const dialog =
+        model.dialog?.kind === "locations"
+          ? { ...model.dialog, saving: false, choosing: null, error: "" }
+          : model.dialog;
+      // Where a spool belongs is evidence for pairing: the plan is made again with the map.
+      return replan({ ...model, dialog }, { ...page, basis });
+    }
+    case "spools/syncLocationsFailed": {
+      const dialog =
+        model.dialog?.kind === "locations"
+          ? { ...model.dialog, saving: false, error: msg.error }
+          : model.dialog;
+      return [
+        { ...model, dialog },
+        model.dialog?.kind === "locations" ? [] : [send(toast(msg.error, "failed"))],
+      ];
+    }
     case "spools/syncApplyFailed": {
       const sync = { ...page, applying: false, applyError: msg.error };
       const summary: RunSummary = {
@@ -597,8 +708,26 @@ export function syncHints(model: SpoolsModel, ctx: Ctx): Hint[] {
     ...enter,
     ...apply,
     ...(page.only ? [{ keys: "esc", label: "every spool", primary: true }] : []),
+    { keys: "m", label: "locations" },
     ...(page.applying ? [] : [{ keys: "r", label: "read again" }]),
     back,
+  ];
+}
+
+export function locationsHints(dialog: LocationsDialog, page: SyncPage): Hint[] {
+  if (dialog.saving) return [];
+  if (!dialog.choosing && page.basis && locationRows(page.basis).length === 0)
+    return [{ keys: "esc", label: "close", primary: true }];
+  if (dialog.choosing?.other)
+    return [
+      { keys: "type", label: "the 3DFP location", primary: true },
+      { keys: "enter", label: "save", primary: true },
+      { keys: "esc", label: "back", primary: true },
+    ];
+  return [
+    { keys: "↑↓", label: "move", primary: true },
+    { keys: "enter", label: dialog.choosing ? "save" : "change", primary: true },
+    { keys: "esc", label: dialog.choosing ? "back" : "close", primary: true },
   ];
 }
 

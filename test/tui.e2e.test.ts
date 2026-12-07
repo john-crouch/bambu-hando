@@ -14,6 +14,9 @@ import { type IPty, spawn } from "node-pty";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SystemProfiles } from "../src/bambuProfiles.js";
 import { buildPreset, presetJson } from "../src/bambuStudio.js";
+import { FilamentCatalog } from "../src/filamentCatalog.js";
+import { accountId } from "../src/filamentProfilesCache.js";
+import { saveBook } from "../src/spoolLinks.js";
 import { bambuConfigDir, baseFilamentDir, installBambuStudio, X1C_04 } from "./bambuStudioSetup.js";
 import {
   serverFilament,
@@ -30,6 +33,7 @@ import {
   TEST_SECURITY_KEY,
 } from "./spooleaseServer.js";
 import { type SpoolmanDbServer, startSpoolmanDbServer } from "./spoolmanDbServer.js";
+import { filament } from "./syncFixtures.js";
 
 const BIN = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
 const ENTER = "\r";
@@ -452,6 +456,97 @@ describe("full-screen TUI in a real terminal", { timeout: 30_000 }, () => {
       expect(t.text).toContain(
         "Imported izDGMo7fU SUNLU PETG Elite Mildewed Red → SpoolEase spool #1",
       );
+      expect(t.text).not.toContain(TEST_API_KEY);
+      expect(t.text).not.toContain(TEST_SECURITY_KEY);
+    } finally {
+      await tdfp.close();
+    }
+  });
+
+  it("syncs with 3DFP from Spools: answers a variant question, confirms, applies", async () => {
+    const tdfp = await startFilamentProfilesServer();
+    try {
+      // B5: #1 (PNEW) is linked to ABC123 and its code to filament 101; #2 is the same name under an older code.
+      tdfp.filaments = [serverFilament()];
+      tdfp.spools = [
+        serverSpool({
+          remaining_grams: 564,
+          external_id: "spoolease:1",
+          bambu_tag_id: "04A1B2C3D4E5F6",
+        }),
+      ];
+      const sunlu = {
+        material_type: "PETG",
+        color_name: "Vivid Yellow",
+        color_code: "FFD700FF",
+        brand: "Sunlu",
+        weight_advertised: "1000",
+        weight_core: "189",
+        weight_current: "753",
+      };
+      server.spools = [
+        { id: "1", tag_id: "04A1B2C3D4E5F6", slicer_filament: "PNEW", ...sunlu },
+        { id: "2", tag_id: "", slicer_filament: "POLD", ...sunlu },
+      ];
+      const at = "2026-11-01T10:00:00.000Z";
+      await saveBook(
+        join(home, ".config", "bambu-hando", "3dfp-links.json"),
+        accountId(TEST_API_KEY),
+        "127.0.0.1",
+        {
+          links: [
+            {
+              spoolease: "1",
+              tdfp: "ABC123",
+              agreed: { spoolease: 564, tdfp: 564 },
+              tag: "04A1B2C3D4E5F6",
+              linkedAt: at,
+              fingerprint: {
+                slicerFilament: "PNEW",
+                addedTime: null,
+                filamentId: 101,
+                spooleaseGrams: 564,
+                tdfpGrams: 564,
+                labelGrams: 1000,
+              },
+            },
+          ],
+          filaments: [{ code: "PNEW", filamentId: 101, how: "linked", at }],
+        },
+      );
+      // The local catalog knows filament 101, so #2's name is seen to fit the filament PNEW is.
+      await mkdir(join(home, ".local", "share", "bambu-hando"), { recursive: true });
+      const catalog = FilamentCatalog.open(
+        join(home, ".local", "share", "bambu-hando", "3dfp-catalog.sqlite"),
+      );
+      catalog.saveSummaries([filament()], new Date());
+      catalog.close();
+      terminal = new Terminal(consoleFlags(), {
+        HOME: home,
+        SPOOLMANDB_URL: spoolmanDb.url,
+        SPOOLEASE_SECURITY_KEY: TEST_SECURITY_KEY,
+        FILAMENTPROFILES_API_URL: tdfp.url,
+        FILAMENTPROFILES_API_KEY: TEST_API_KEY,
+      });
+      const t = terminal;
+      await t.waitFor("✓ SpoolEase 127.0.0.1");
+      await t.pressEach(RIGHT);
+      await t.waitForOnScreen("1 to answer");
+      // Questions come first: the variant is the highlighted row.
+      await t.pressEach(ENTER);
+      await t.waitForOnScreen("The same filament");
+      await t.pressEach(ENTER);
+      await t.waitForOnScreen("1 change");
+      await t.pressEach("a");
+      await t.waitForOnScreen("Sync with 3DFilamentProfiles");
+      await t.pressEach("a");
+      await t.waitForOnScreen("✓ done");
+      expect(tdfp.spools).toHaveLength(2);
+      expect(tdfp.spools[1]).toMatchObject({ filament_id: 101, external_id: "spoolease:2" });
+      await t.pressEach("q");
+
+      expect(await t.exited).toBe(0);
+      expect(t.text).toContain("3DFP sync: 1 change applied");
       expect(t.text).not.toContain(TEST_API_KEY);
       expect(t.text).not.toContain(TEST_SECURITY_KEY);
     } finally {

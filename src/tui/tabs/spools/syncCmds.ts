@@ -13,7 +13,12 @@ import {
 } from "../../../filamentProfilesConnect.js";
 import { tildePath } from "../../../paths.js";
 import { KeyringError } from "../../../secrets.js";
-import { linksPath, NewerLinkBookError } from "../../../spoolLinks.js";
+import {
+  type LocationMapping,
+  linksPath,
+  NewerLinkBookError,
+  saveBook,
+} from "../../../spoolLinks.js";
 import type { SyncChoices, SyncPlan } from "../../../spoolSync.js";
 import { SyncPlanError } from "../../../spoolSync.js";
 import {
@@ -74,7 +79,9 @@ export type SyncCmdMsg =
       quota: string | null;
       warnings: string[];
     }
-  | { type: "spools/syncApplyFailed"; error: string; exitCode: 1 | 2 };
+  | { type: "spools/syncApplyFailed"; error: string; exitCode: 1 | 2 }
+  | { type: "spools/syncLocationsSaved"; locations: LocationMapping[] }
+  | { type: "spools/syncLocationsFailed"; error: string };
 
 const toSpools = (msg: SyncCmdMsg): AppMsg => toTab("spools", msg as unknown as TabMsg);
 
@@ -280,6 +287,18 @@ export function syncApplyCmd(
           exitCode: exitCodeOf(err),
         }),
       );
+    }
+  };
+}
+
+/** Saves the location map into the link book (under the sync lock, so no sync's save crosses it). */
+export function saveLocationsCmd(basis: SyncBasis, locations: LocationMapping[]): Cmd<AppMsg> {
+  return async (dispatch) => {
+    try {
+      await withSyncLock(() => saveBook(linksPath(), basis.account, basis.host, { locations }));
+      dispatch(toSpools({ type: "spools/syncLocationsSaved", locations }));
+    } catch (err) {
+      dispatch(toSpools({ type: "spools/syncLocationsFailed", error: errorMessage(err) }));
     }
   };
 }
