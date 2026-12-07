@@ -92,19 +92,19 @@ describe("the answers a question offers", () => {
 
 describe("the choices answers make", () => {
   it("turns each answer into the planner's choice for its spool", () => {
-    const answered = (answer: Answered["answer"]): Answered => ({
-      question: plan().rows[0] as SyncRow,
-      answer,
-      label: "",
-    });
+    // Each answer is about its question's spool.
+    const answered = (id: string, answer: Answered["answer"]): [string, Answered] => [
+      `spool:${id}`,
+      { question: suggestRow(id), answer, label: "" },
+    ];
     const choices = choicesOf(
       new Map([
-        ["1", answered({ kind: "link", code: "A" })],
-        ["2", answered({ kind: "add", filamentId: 101, note: "nearest" })],
-        ["3", answered({ kind: "local" })],
-        ["4", answered({ kind: "duplicate", extra: "B", of: "A" })],
+        answered("1", { kind: "link", code: "A" }),
+        answered("2", { kind: "add", filamentId: 101, note: "nearest" }),
+        answered("3", { kind: "local" }),
+        answered("4", { kind: "duplicate", extra: "B", of: "A" }),
       ]),
-      ["1", "2"],
+      null,
     );
     expect(choices).toEqual({
       link: new Map([["1", "A"]]),
@@ -112,14 +112,13 @@ describe("the choices answers make", () => {
       notes: new Map([["2", "nearest"]]),
       local: new Set(["3"]),
       duplicate: new Map([["B", "A"]]),
-      only: new Set(["1", "2"]),
     });
   });
 
   it("pairs the group any way, answered", () => {
     const question = plan().rows[0] as SyncRow;
     const choices = choicesOf(
-      new Map([["1", { question, answer: { kind: "pairAny" }, label: "" }]]),
+      new Map([["spool:1", { question, answer: { kind: "pairAny" }, label: "" }]]),
       null,
     );
     const rows = plan({ choices }).rows;
@@ -155,5 +154,30 @@ describe("the page's rows", () => {
       { label: "B", value: "SUNLU PETG 2.0 Vivid Yellow · 500 g" },
       { label: "Answer", value: "enter to answer", tone: "warning" },
     ]);
+  });
+});
+
+const suggestRow = (id: string) =>
+  plan({ spoolease: [se(id, 500)], tdfp: [], filamentsFor: () => [] }).rows[0] as SyncRow;
+const ambiguousRow = () => plan().rows[0] as SyncRow;
+
+describe("answers for a page planning some spools alone", () => {
+  it("leaves out answers about spools outside them, so the planner never refuses those", () => {
+    const answers = new Map<string, Answered>([
+      ["spool:5", { question: suggestRow("5"), answer: { kind: "local" }, label: "local" }],
+      ["spool:12", { question: suggestRow("12"), answer: { kind: "local" }, label: "local" }],
+    ]);
+    expect(choicesOf(answers, ["12"])).toEqual({
+      local: new Set(["12"]),
+      only: new Set(["12"]),
+    });
+  });
+
+  it("offers no 3DFP-only duplicate then: the planner can't take one", () => {
+    const row = ambiguousRow();
+    const labels = (only: string[] | null) =>
+      answerOptions(row, { searched: false, only }).map((option) => option.label);
+    expect(labels(null).some((label) => label.includes("entered twice"))).toBe(true);
+    expect(labels(["1", "2"]).some((label) => label.includes("entered twice"))).toBe(false);
   });
 });

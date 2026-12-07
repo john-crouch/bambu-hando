@@ -16,7 +16,7 @@ import {
 } from "../src/tui/tabs/spools/model.js";
 import { syncRows } from "../src/tui/tabs/spools/sync.js";
 import { choicesOf } from "../src/tui/tabs/spools/syncRows.js";
-import { filament } from "./syncFixtures.js";
+import { filament, link, print } from "./syncFixtures.js";
 import { consoleOf, makeCtx, runCmds, spool } from "./tabSpoolsFixtures.js";
 import { basisOf, CLOSE, planOf, readyMsg, se, td } from "./tabSpoolsSyncFixtures.js";
 
@@ -81,6 +81,16 @@ describe("opening the 3DFP sync page", () => {
     expect(stale.sync.state).toBe("reading");
   });
 
+  it("reads again for a deep link's spools, even when the page was read before (they may be new)", () => {
+    const [deep, cmds] = update(
+      readPage(),
+      { type: "app/switchTab", tab: "spools", focus: "3dfp:12" },
+      CTX,
+    );
+    expect(deep.sync).toMatchObject({ state: "reading", only: ["12"] });
+    expect(cmds).toHaveLength(1);
+  });
+
   it("opens on the spools a deep link names, planning them alone, and esc plans every spool", () => {
     const [model, cmds] = update(
       start(),
@@ -121,7 +131,7 @@ describe("answering a question", () => {
     const [answered, cmds] = key(keys(opened, ["down"]), "enter");
     expect(answered.dialog).toBeNull();
     expect(answered.sync).toMatchObject({ planning: true });
-    expect(answered.sync.answers.get("1")).toMatchObject({
+    expect(answered.sync.answers.get("spool:1")).toMatchObject({
       answer: { kind: "link", code: "B" },
       label: "Link to B",
     });
@@ -159,7 +169,7 @@ describe("answering a question", () => {
     expect(hints(noting, CTX)[0]?.label).toBe("a note for 3DFP (optional)");
     const typed = keys(noting, ["n", "e", "a", "r", "q"]);
     const [answered] = key(typed, "enter");
-    expect(answered.sync.answers.get("1")).toMatchObject({
+    expect(answered.sync.answers.get("spool:1")).toMatchObject({
       answer: { kind: "add", filamentId: 101, note: "nearq" },
       label: 'Add as SUNLU PETG 2.0 Vivid Yellow, notes "nearq"',
     });
@@ -203,7 +213,7 @@ describe("answering a question", () => {
       type: "spools/syncPlanFailed",
       seq: answered.sync.seq,
       error: "#1: A is linked already",
-      key: "1",
+      key: "spool:1",
     });
     expect(step[0].sync.answers.size).toBe(0);
     expect(await sent(step)).toContainEqual({
@@ -326,5 +336,123 @@ describe("applying", () => {
         },
       },
     ]);
+  });
+});
+
+/** The dialog's option whose label starts with `label`, chosen for the highlighted row; then the plan it makes. */
+function choose(model: SpoolsModel, label: string): SpoolsModel {
+  const opened = keys(model, ["enter"]);
+  const options = opened.dialog?.kind === "answer" ? opened.dialog.options : [];
+  const index = options.findIndex((option) => option.label.startsWith(label));
+  if (index < 0) throw new Error(`no option ${label}: ${options.map((o) => o.label).join(", ")}`);
+  const answered = keys(opened, [...Array(index).fill("down"), "enter"]);
+  const basis = answered.sync.basis;
+  if (!basis) throw new Error("no basis");
+  const plan = planOf(basis, choicesOf(answered.sync.answers, answered.sync.only));
+  return msg(answered, { type: "spools/syncPlanned", seq: answered.sync.seq, plan })[0];
+}
+
+describe("a SpoolEase ID reused after its spool was deleted (C3)", () => {
+  /** #7 was linked to A and deleted with 600 g left; a new spool took its ID. */
+  function reused() {
+    const basis = basisOf([se("7", 400, { addedTime: 2000 })], [td("A", 600)]);
+    basis.book.links = [
+      link({
+        spoolease: "7",
+        tdfp: "A",
+        tag: "",
+        fingerprint: print({ addedTime: 1000, spooleaseGrams: 600, tdfpGrams: 600 }),
+      }),
+    ];
+    return basis;
+  }
+
+  it("lists both of its rows, each reachable", () => {
+    const page = readPage(reused(), planOf(reused()));
+    const rows = syncRows(page.sync);
+    expect(rows.map((row) => row.row.kind)).toEqual(["spoolease-deleted", "settled"]);
+    expect(new Set(rows.map((row) => row.key)).size).toBe(2);
+    const down = keys(page, ["down"]);
+    expect(down.sync.cursorKey).toBe(rows[1]?.key);
+  });
+
+  it("holds an answer for the deleted spool and one for the new spool apart", () => {
+    const kept = choose(readPage(reused(), planOf(reused())), "Keep 3DFP's");
+    expect(syncRows(kept.sync).map((row) => row.row.kind)).toEqual(["suggest", "unlinked"]);
+    // The cursor stays on the spool answered for; the new spool's question is first.
+    const both = choose(keys(kept, ["home"]), "Keep its filament off 3DFP");
+    expect(choicesOf(both.sync.answers, null)).toMatchObject({
+      keep: new Set(["7"]),
+      local: new Set(["7"]),
+    });
+  });
+});
+
+describe("answers that change nothing on 3DFP", () => {
+  it("are still applied, so the link book keeps them (C5 answered 'the link is right')", async () => {
+    const basis = basisOf(
+      [se("1", 600, { slicerFilament: "PCHANGED" })],
+      [td("A", 600, { externalId: "spoolease:1" })],
+    );
+    basis.book.links = [
+      link({
+        spoolease: "1",
+        tdfp: "A",
+        tag: "",
+        agreed: { spoolease: 600, tdfp: 600 },
+        fingerprint: print({ spooleaseGrams: 600, tdfpGrams: 600 }),
+      }),
+    ];
+    const kept = choose(readPage(basis, planOf(basis)), "The link is right");
+    expect(kept.sync.plan?.changes).toBe(0);
+    expect(hints(kept, CTX).map((hint) => hint.keys)).toContain("a");
+    const [confirm] = await sent(key(kept, "a"));
+    expect(confirm).toMatchObject({
+      type: "app/confirm",
+      request: { applyLabel: "save 1 answer" },
+    });
+  });
+});
+
+describe("the confirm's count", () => {
+  it("counts a spool kept off 3DFP among the changes", async () => {
+    const basis = basisOf([se("3", 500, { brand: "Mystery", material: "ABS" })], []);
+    const local = choose(readPage(basis, planOf(basis)), "Keep its filament off 3DFP");
+    const [confirm] = await sent(key(local, "a"));
+    expect(confirm).toMatchObject({
+      request: { lines: expect.arrayContaining(["1 local"]), applyLabel: "apply 1 change" },
+    });
+  });
+});
+
+describe("a plan that can't be made", () => {
+  it("stops after dropping the answer it names, and says why when it names none", async () => {
+    const page = readPage();
+    const step = msg(page, {
+      type: "spools/syncPlanFailed",
+      seq: page.sync.seq,
+      error: "the catalog can't be opened",
+      key: "",
+    } as unknown as TabMsg);
+    expect(step[0].sync).toMatchObject({ planning: false, seq: page.sync.seq });
+    expect(await sent(step)).toEqual([
+      { type: "app/toast", text: "the catalog can't be opened", tone: "failed" },
+    ]);
+  });
+});
+
+describe("while applying", () => {
+  it("takes no answer, no location map and no new read", () => {
+    const answered = choose(readPage(), "Pair them any way");
+    const [applying] = msg(answered, { type: "spools/syncApply" });
+    expect(keys(applying, ["enter"]).dialog).toBeNull();
+    expect(keys(applying, ["m"]).dialog).toBeNull();
+    const [deep, cmds] = update(
+      applying,
+      { type: "app/switchTab", tab: "spools", focus: "3dfp:9" },
+      CTX,
+    );
+    expect(deep.sync).toMatchObject({ applying: true, only: null });
+    expect(cmds).toHaveLength(0);
   });
 });

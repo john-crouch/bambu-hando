@@ -125,6 +125,12 @@ Follows the `tui-ux` skill.
 - `a` confirms with the console, the counts, the questions left, the calls and the quota, then applies
   under the sync lock after reading both sides again: a plan that changed meanwhile is shown instead of
   applied (`planSignature`).
+  Answers that change nothing on 3DFP (C5's "the link is right") are applied too, as a save of the link
+  book with no call. While it applies, nothing answers, plans or reads again.
+- Answers are kept per question (`answerSlot`): a SpoolEase ID reused after its spool was deleted has the
+  deleted spool's question and the new spool's, each answered apart. Row keys stay unique for the same
+  reason (`rowKeys`). `r` marks the cached 3DFP list stale first, so it reads 3DFP's changes (one call);
+  opening the page uses the hour's cache.
 - An empty suggestion offers "Search 3DFP online" once per spool (one call, kept in the catalog), then
   plans again.
 - Add's Done: `p` opens the sync page on the new spools alone (`app/switchTab` focus `3dfp:<ids>`); esc

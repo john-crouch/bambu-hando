@@ -33,7 +33,9 @@ import {
   type Answered,
   type AnswerOption,
   answerOptions,
+  answerSlot,
   choicesOf,
+  isChange,
   isQuestion,
   type PageRow,
   pageRows,
@@ -91,6 +93,8 @@ export interface AnswerDialog {
   kind: "answer";
   /** The SpoolEase id it answers for. */
   id: string;
+  /** Where its answer is kept (syncRows' answerSlot). */
+  slot: string;
   title: string;
   options: AnswerOption[];
   cursor: number;
@@ -185,7 +189,13 @@ export function questionsLeft(page: SyncPage): number {
   return page.plan?.rows.filter(isQuestion).length ?? 0;
 }
 
-function read(model: SpoolsModel, ctx: Ctx, only = model.sync.only): Step<SpoolsModel> {
+/** Reads both sides and plans. fresh: asked for (r), so 3DFP's changes since the cached list are read too. */
+function read(
+  model: SpoolsModel,
+  ctx: Ctx,
+  only = model.sync.only,
+  fresh = false,
+): Step<SpoolsModel> {
   const seq = model.sync.seq + 1;
   const sync: SyncPage = {
     ...model.sync,
@@ -198,7 +208,10 @@ function read(model: SpoolsModel, ctx: Ctx, only = model.sync.only): Step<Spools
     applyError: "",
     error: "",
   };
-  return [withPage(model, sync), [syncReadCmd(ctx.values, choicesOf(sync.answers, only), seq)]];
+  return [
+    withPage(model, sync),
+    [syncReadCmd(ctx.values, choicesOf(sync.answers, only), seq, fresh)],
+  ];
 }
 
 /** Plans again from what was read, for the answers and spools as they are now. key: the answer just given. */
@@ -213,27 +226,32 @@ function replan(model: SpoolsModel, sync: SyncPage, key = ""): Step<SpoolsModel>
 
 /**
  * Shows the sync page, reading when it hasn't been read for this console yet. only: plan these spools alone (a deep
- * link from Add's Done); undefined keeps the page's.
+ * link from Add's Done), read again since they may be newer than the last read; undefined keeps the page's. An apply
+ * running keeps its page as it is.
  */
-export function openSync(model: SpoolsModel, ctx: Ctx, only?: string[] | null): Step<SpoolsModel> {
+export function openSync(model: SpoolsModel, ctx: Ctx, only?: string[]): Step<SpoolsModel> {
   const shown: SpoolsModel = { ...model, page: "sync" };
-  if (!consoleConnection(ctx.values)) return [shown, []];
+  if (!consoleConnection(ctx.values) || model.sync.applying) return [shown, []];
   const sameConsole = model.sync.console === consoleKey(ctx);
-  const nextOnly = only === undefined ? model.sync.only : only;
+  if (only !== undefined)
+    return read(
+      { ...shown, sync: settle({ ...model.sync, cursor: 0, cursorKey: null }) },
+      ctx,
+      only,
+    );
   if (model.sync.state === "idle" || model.sync.state === "failed" || !sameConsole)
-    return read(shown, ctx, nextOnly);
-  if (only !== undefined && JSON.stringify(only) !== JSON.stringify(model.sync.only))
-    return replan(shown, settle({ ...model.sync, only: nextOnly, cursor: 0, cursorKey: null }));
+    return read(shown, ctx);
   return [shown, []];
 }
 
 function openAnswer(model: SpoolsModel, row: PageRow): Step<SpoolsModel> {
   const id = spoolIdOf(row.row);
-  if (id === null) return [model, []];
+  const slot = answerSlot(row.row);
+  if (id === null || slot === null) return [model, []];
   const question = row.answered?.question ?? row.row;
   if (!isQuestion(question)) return [model, []];
   const options = [
-    ...answerOptions(question, { searched: model.sync.searched.has(id) }),
+    ...answerOptions(question, { searched: model.sync.searched.has(id), only: model.sync.only }),
     ...(row.answered
       ? [{ label: "Undo the answer", detail: "ask again", action: { kind: "undo" } as const }]
       : []),
@@ -253,6 +271,7 @@ function openAnswer(model: SpoolsModel, row: PageRow): Step<SpoolsModel> {
       dialog: {
         kind: "answer",
         id,
+        slot,
         title: rowTitle(question),
         options,
         cursor: Math.max(0, chosen),
@@ -270,18 +289,19 @@ function confirmApply(model: SpoolsModel, ctx: Ctx): Step<SpoolsModel> {
   const plan = page.plan;
   if (!plan || page.state !== "ready" || page.planning || page.applying || page.outcomes)
     return [model, []];
-  if (plan.changes === 0) return [model, []];
+  if (!applicable(page)) return [model, []];
   const counts = new Map<string, number>();
   for (const { row } of syncRows(page)) {
-    if (isQuestion(row)) continue;
+    if (!isChange(row)) continue;
     const { text } = rowStatus(row);
-    if (["link", "update", "add", "replace", "unlink", "finish"].includes(text))
-      counts.set(text, (counts.get(text) ?? 0) + 1);
+    counts.set(text, (counts.get(text) ?? 0) + 1);
   }
   const left = questionsLeft(page);
   const lines = [
     `SpoolEase ${consoleKey(ctx)} ↔ 3DFilamentProfiles`,
-    [...counts].map(([text, count]) => plural(count, text)).join(" · "),
+    counts.size
+      ? [...counts].map(([text, count]) => plural(count, text)).join(" · ")
+      : "Nothing changes on 3DFP: the answers are kept for the next sync",
     ...(left ? [`${plural(left, "question")} left unanswered: asked again next time`] : []),
     `${plural(plan.calls, "API call")}${page.quota ? ` (${page.quota})` : ""}`,
     `Links kept in ${linksFile()}`,
@@ -295,11 +315,24 @@ function confirmApply(model: SpoolsModel, ctx: Ctx): Step<SpoolsModel> {
           title: "Sync with 3DFilamentProfiles",
           lines,
           onApply: toTab("spools", { type: "spools/syncApply" }),
-          applyLabel: `apply ${plural(plan.changes, "change")}`,
+          applyLabel: applyLabel(page),
         },
       }),
     ],
   ];
+}
+
+/** Whether a is offered: changes to make, or answers that change nothing on 3DFP but go into the link book. */
+function applicable(page: SyncPage): boolean {
+  if (!page.plan || page.outcomes || page.planning || page.applying) return false;
+  return page.plan.changes > 0 || page.answers.size > 0;
+}
+
+function applyLabel(page: SyncPage): string {
+  const changes = page.plan?.changes ?? 0;
+  return changes > 0
+    ? `apply ${plural(changes, "change")}`
+    : `save ${plural(page.answers.size, "answer")}`;
 }
 
 export function syncKey(model: SpoolsModel, key: KeyPress, ctx: Ctx): Step<SpoolsModel> {
@@ -314,7 +347,7 @@ export function syncKey(model: SpoolsModel, key: KeyPress, ctx: Ctx): Step<Spool
     return [model, []];
   }
   if (page.state === "failed") {
-    if (letter(key) === "r") return read(model, ctx);
+    if (letter(key) === "r") return read(model, ctx, model.sync.only, true);
     if (key.name === "enter" && page.problem === "spoolease")
       return [
         model,
@@ -327,6 +360,8 @@ export function syncKey(model: SpoolsModel, key: KeyPress, ctx: Ctx): Step<Spool
   const index = syncCursor(page, rows);
   const moved = moveCursor(index, key, rows.length, syncLayout(page, ctx).rows);
   if (moved !== null) return [withPage(model, settle(page, moved)), []];
+  // The plan being applied stays the one shown: nothing answers or plans again meanwhile.
+  if (page.applying) return [model, []];
   if (key.name === "esc" && page.only)
     return replan(model, settle({ ...page, only: null, cursor: 0, cursorKey: null }));
   if (key.name === "enter") {
@@ -348,17 +383,21 @@ export function syncKey(model: SpoolsModel, key: KeyPress, ctx: Ctx): Step<Spool
         [],
       ];
     case "r":
-      return page.applying ? [model, []] : read(model, ctx);
+      return read(model, ctx, page.only, true);
     default:
       return [model, []];
   }
 }
 
-function giveAnswer(model: SpoolsModel, id: string, answered: Answered | null): Step<SpoolsModel> {
+function giveAnswer(
+  model: SpoolsModel,
+  slot: string,
+  answered: Answered | null,
+): Step<SpoolsModel> {
   const answers = new Map(model.sync.answers);
-  if (answered) answers.set(id, answered);
-  else answers.delete(id);
-  return replan({ ...model, dialog: null }, { ...model.sync, answers }, id);
+  if (answered) answers.set(slot, answered);
+  else answers.delete(slot);
+  return replan({ ...model, dialog: null }, { ...model.sync, answers }, slot);
 }
 
 export function answerKey(
@@ -367,7 +406,7 @@ export function answerKey(
   key: KeyPress,
 ): Step<SpoolsModel> {
   if (dialog.searching) return [model, []];
-  const question = model.sync.answers.get(dialog.id)?.question ?? questionRow(model, dialog.id);
+  const question = model.sync.answers.get(dialog.slot)?.question ?? questionRow(model, dialog.slot);
   if (dialog.note) {
     if (key.name === "esc") return [{ ...model, dialog: { ...dialog, note: null } }, []];
     if (key.name === "enter") {
@@ -376,7 +415,7 @@ export function answerKey(
         dialog.note.answer.kind === "add" ? { ...dialog.note.answer, note } : dialog.note.answer;
       const label = note ? `${dialog.note.label}, notes "${note}"` : dialog.note.label;
       return question
-        ? giveAnswer(model, dialog.id, { question, answer, label })
+        ? giveAnswer(model, dialog.slot, { question, answer, label })
         : [{ ...model, dialog: null }, []];
     }
     const edit = editText(dialog.note.text, key);
@@ -400,7 +439,7 @@ export function answerKey(
   if (!option) return [model, []];
   switch (option.action.kind) {
     case "undo":
-      return giveAnswer(model, dialog.id, null);
+      return giveAnswer(model, dialog.slot, null);
     case "search":
       return [
         { ...model, dialog: { ...dialog, searching: true } },
@@ -423,7 +462,7 @@ export function answerKey(
         ];
       }
       return question
-        ? giveAnswer(model, dialog.id, { question, answer: given, label: option.label })
+        ? giveAnswer(model, dialog.slot, { question, answer: given, label: option.label })
         : [{ ...model, dialog: null }, []];
     }
   }
@@ -499,8 +538,8 @@ export function locationsKey(
 }
 
 /** The question the plan asks about a SpoolEase spool now, if it asks one. */
-function questionRow(model: SpoolsModel, id: string) {
-  return model.sync.plan?.rows.find((row) => isQuestion(row) && spoolIdOf(row) === id) ?? null;
+function questionRow(model: SpoolsModel, slot: string) {
+  return model.sync.plan?.rows.find((row) => isQuestion(row) && answerSlot(row) === slot) ?? null;
 }
 
 const toast = (text: string, tone: "ok" | "warning" | "failed"): AppMsg => ({
@@ -570,6 +609,10 @@ export function onSyncMsg(
       ];
     case "spools/syncPlanFailed": {
       if (msg.seq !== page.seq) return [model, []];
+      // Without the answer just given the plan was made before: plan without it. Otherwise planning again would
+      // only fail again, so the plan shown stays.
+      if (!msg.key || !page.answers.has(msg.key))
+        return [withPage(model, { ...page, planning: false }), [send(toast(msg.error, "failed"))]];
       const answers = new Map(page.answers);
       answers.delete(msg.key);
       const [next, cmds] = replan(model, { ...page, answers });
@@ -698,18 +741,17 @@ export function syncHints(model: SpoolsModel, ctx: Ctx): Hint[] {
         : isQuestion(row.row)
           ? [{ keys: "enter", label: "answer", primary: true }]
           : [];
-  const changes = page.plan?.changes ?? 0;
-  const apply: Hint[] =
-    changes > 0 && !page.outcomes && !page.planning && !page.applying
-      ? [{ keys: "a", label: `apply ${plural(changes, "change")}`, primary: true }]
-      : [];
+  const apply: Hint[] = applicable(page)
+    ? [{ keys: "a", label: applyLabel(page), primary: true }]
+    : [];
+  if (page.applying) return [{ keys: "↑↓", label: "move", primary: true }, back];
   return [
     { keys: "↑↓", label: "move", primary: true },
     ...enter,
     ...apply,
     ...(page.only ? [{ keys: "esc", label: "every spool", primary: true }] : []),
     { keys: "m", label: "locations" },
-    ...(page.applying ? [] : [{ keys: "r", label: "read again" }]),
+    { keys: "r", label: "read again" },
     back,
   ];
 }

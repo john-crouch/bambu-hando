@@ -83,6 +83,33 @@ export function rowKey(row: SyncRow): string {
   return `tdfp:${row.kind === "settled" ? (row.tdfp?.shortCode ?? "") : ""}`;
 }
 
+/**
+ * Each row's key, in the plan's order: rowKey, and for a key already taken (a reused SpoolEase ID's deleted spool
+ * and its new one, a link dropped and the one replacing it) the same with `#2`, `#3`. Plans alike key alike.
+ */
+export function rowKeys(rows: readonly SyncRow[]): string[] {
+  const seen = new Map<string, number>();
+  return rows.map((row) => {
+    const key = rowKey(row);
+    const count = (seen.get(key) ?? 0) + 1;
+    seen.set(key, count);
+    return count === 1 ? key : `${key}#${count}`;
+  });
+}
+
+/**
+ * Where the answer about a row's spool is kept. A SpoolEase spool deleted with its ID reused has a question of its
+ * own beside the new spool's, so its answers are kept apart ("gone:<id>").
+ */
+export function answerSlot(row: SyncRow): string | null {
+  const id = spoolIdOf(row);
+  if (id === null) return null;
+  const gone =
+    row.kind === "spoolease-deleted" ||
+    (row.kind === "unlinked" && row.spool === null && row.reason !== "forgotten");
+  return `${gone ? "gone" : "spool"}:${id}`;
+}
+
 const answer = (label: string, detail: string, given: SyncAnswer, note = false): AnswerOption => ({
   label,
   detail,
@@ -95,12 +122,16 @@ const searchWords = (spool: SpoolRecord): string =>
 /** Candidates a duplicate answer is offered for: past three, the pairs are too many to list. */
 const DUPLICATE_CANDIDATES = 3;
 
-function ambiguousOptions(row: Extract<SyncRow, { kind: "ambiguous" }>): AnswerOption[] {
+function ambiguousOptions(
+  row: Extract<SyncRow, { kind: "ambiguous" }>,
+  only: readonly string[] | null,
+): AnswerOption[] {
   const id = row.spool.id;
   const codes = row.candidates.map((tdfp) => tdfp.shortCode);
   // Each pair of candidates both ways round: either may be the one entered twice.
+  // Planning some spools alone, the planner takes a duplicate only of a spool among them: none of 3DFP's own.
   const pairs =
-    row.candidates.length <= DUPLICATE_CANDIDATES
+    row.candidates.length <= DUPLICATE_CANDIDATES && !only
       ? codes.flatMap((a, i) =>
           codes.slice(i + 1).flatMap((b): [string, string][] => [
             [b, a],
@@ -134,13 +165,15 @@ function ambiguousOptions(row: Extract<SyncRow, { kind: "ambiguous" }>): AnswerO
     ),
     // B3: one 3DFP spool for several SpoolEase ones: maybe one of them is this spool entered twice.
     ...(row.candidates.length === 1
-      ? row.rivals.map((rival) =>
-          answer(`#${rival} is this spool entered twice`, `leaves #${rival} alone`, {
-            kind: "duplicate",
-            extra: rival,
-            of: id,
-          }),
-        )
+      ? row.rivals
+          .filter((rival) => !only || only.includes(rival))
+          .map((rival) =>
+            answer(`#${rival} is this spool entered twice`, `leaves #${rival} alone`, {
+              kind: "duplicate",
+              extra: rival,
+              of: id,
+            }),
+          )
       : twice),
   ];
 }
@@ -148,11 +181,17 @@ function ambiguousOptions(row: Extract<SyncRow, { kind: "ambiguous" }>): AnswerO
 const LOCAL = (detail: string): AnswerOption =>
   answer("Keep its filament off 3DFP", detail, { kind: "local" });
 
-/** The answers a question takes, in the order the dialog lists them. searched: its one online search is spent. */
-export function answerOptions(row: SyncRow, { searched }: { searched: boolean }): AnswerOption[] {
+/**
+ * The answers a question takes, in the order the dialog lists them. searched: its one online search is spent; only:
+ * the spools the page plans alone, if it does.
+ */
+export function answerOptions(
+  row: SyncRow,
+  { searched, only = null }: { searched: boolean; only?: readonly string[] | null },
+): AnswerOption[] {
   switch (row.kind) {
     case "ambiguous":
-      return ambiguousOptions(row);
+      return ambiguousOptions(row, only);
     case "suggest":
       return [
         ...row.filaments.map((filament) =>
@@ -251,7 +290,10 @@ export function choicesOf(
     map.set(key, value);
     (choices as Record<string, unknown>)[name] = map;
   };
-  for (const [id, { answer: given }] of answers) {
+  for (const { question, answer: given } of answers.values()) {
+    const id = spoolIdOf(question);
+    // The planner refuses an answer about a spool the page doesn't plan.
+    if (id === null || (only && !only.includes(id))) continue;
     switch (given.kind) {
       case "link":
         put("link", id, given.code);
@@ -284,7 +326,8 @@ export interface PageRow {
   answered: Answered | null;
 }
 
-function changes(row: SyncRow): boolean {
+/** Whether a row is one of the plan's changes, as the planner counts them (its spool kept off 3DFP is one). */
+export function isChange(row: SyncRow): boolean {
   switch (row.kind) {
     case "linked":
       return row.before === null || row.patch !== null;
@@ -293,6 +336,8 @@ function changes(row: SyncRow): boolean {
     case "unlinked":
     case "zero":
       return true;
+    case "settled":
+      return row.answered;
     default:
       return false;
   }
@@ -300,11 +345,16 @@ function changes(row: SyncRow): boolean {
 
 /** The plan's rows: questions first, then changes, then what stays as it is, each in the plan's order. */
 export function pageRows(plan: SyncPlan, answers: ReadonlyMap<string, Answered>): PageRow[] {
-  const rows = plan.rows.map((row) => {
-    const id = spoolIdOf(row);
-    return { key: rowKey(row), row, answered: (id !== null && answers.get(id)) || null };
+  const keys = rowKeys(plan.rows);
+  const rows = plan.rows.map((row, index) => {
+    const slot = answerSlot(row);
+    return {
+      key: keys[index] ?? rowKey(row),
+      row,
+      answered: (slot !== null && answers.get(slot)) || null,
+    };
   });
-  const rank = ({ row }: PageRow) => (isQuestion(row) ? 0 : changes(row) ? 1 : 2);
+  const rank = ({ row }: PageRow) => (isQuestion(row) ? 0 : isChange(row) ? 1 : 2);
   return rows
     .map((row, index) => ({ row, index }))
     .sort((a, b) => rank(a.row) - rank(b.row) || a.index - b.index)

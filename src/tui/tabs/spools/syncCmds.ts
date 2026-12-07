@@ -6,6 +6,7 @@ import { errorMessage } from "../../../errors.js";
 import { FilamentCatalog } from "../../../filamentCatalog.js";
 import { searchOnline } from "../../../filamentCatalogSync.js";
 import { FilamentProfilesError } from "../../../filamentProfiles.js";
+import { forgetSpools } from "../../../filamentProfilesCache.js";
 import {
   connectFilamentProfiles,
   type FilamentProfilesConnection,
@@ -37,7 +38,7 @@ import type { Cmd } from "../../core/program.js";
 import { type AppMsg, type TabMsg, toTab } from "../../core/types.js";
 import type { FormValues } from "../../core/values.js";
 import { consoleConnection } from "./data.js";
-import { rowKey } from "./syncRows.js";
+import { rowKey, rowKeys } from "./syncRows.js";
 
 /** What fixes a failed read: storing a 3DFP key, the SpoolEase settings, or trying again. */
 export type SyncProblem = "noKey" | "spoolease" | "other";
@@ -112,7 +113,12 @@ const NO_CONSOLE = "SpoolEase isn't set up: syncing pairs its spools with 3DFila
  * Reads both sides and the link book, then plans with the answers given (reading the 3DFP tags the plan needs, a call
  * each). Answers that no longer fit what was read are dropped, and the plan made without them.
  */
-export function syncReadCmd(values: FormValues, choices: SyncChoices, seq: number): Cmd<AppMsg> {
+export function syncReadCmd(
+  values: FormValues,
+  choices: SyncChoices,
+  seq: number,
+  fresh = false,
+): Cmd<AppMsg> {
   return async (dispatch) => {
     const connection = consoleConnection(values);
     if (!connection) {
@@ -123,6 +129,8 @@ export function syncReadCmd(values: FormValues, choices: SyncChoices, seq: numbe
     }
     try {
       const api = await connectFilamentProfiles();
+      // Asked to read again: the cached list is marked stale, so 3DFP's changes since it are read (one call).
+      if (fresh) await forgetSpools();
       const basis = await readSyncBasis(api, connection);
       const catalog = FilamentCatalog.open();
       try {
@@ -264,8 +272,14 @@ export function syncApplyCmd(
           return;
         }
         const outcomes: SyncOutcome[] = [];
+        // Keyed as the page keys the plan shown: the same plan, so the same keys.
+        const keys = rowKeys(plan.rows);
         const { applied, setAside } = await applyPlan(api, basis, plan, (outcome) =>
-          outcomes.push({ key: rowKey(outcome.row), ok: outcome.ok, error: outcome.error ?? "" }),
+          outcomes.push({
+            key: keys[plan.rows.indexOf(outcome.row)] ?? rowKey(outcome.row),
+            ok: outcome.ok,
+            error: outcome.error ?? "",
+          }),
         );
         dispatch(
           toSpools({

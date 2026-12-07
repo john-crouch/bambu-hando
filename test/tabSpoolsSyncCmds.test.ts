@@ -106,6 +106,18 @@ describe("the 3DFP sync page's commands", () => {
     expect((await read()).calls).toBe(0);
   });
 
+  it("reads 3DFP's changes since the cached list when asked to read again (r)", async () => {
+    await read();
+    const calls = tdfp.requests.length;
+    const again = tabMsg(await runCmds([syncReadCmd(values, {}, 2, true)]), "spools/syncReady") as
+      | { calls: number }
+      | undefined;
+    expect(again?.calls).toBe(1);
+    expect(tdfp.requests.slice(calls)).toMatchObject([
+      { path: "/api/v1/my/spools", query: { updated_since: expect.any(String) } },
+    ]);
+  });
+
   it("says what fixes a read: the 3DFP key, or the console's settings", async () => {
     vi.stubEnv("FILAMENTPROFILES_API_KEY", undefined);
     const noKey = tabMsg(await runCmds([syncReadCmd(values, {}, 1)]), "spools/syncFailed");
