@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { main } from "../src/cli.js";
+import { FILAMENT_DB_FIXTURE } from "./filamentDbFixture.js";
 import {
   type FilamentProfilesServer,
   serverFilament,
@@ -268,6 +269,22 @@ describe("bambu-hando 3dfp", () => {
       expect(server.requests).toHaveLength(2);
     });
 
+    it("shows a record from filament-db's export without a key or a call", async () => {
+      vi.stubEnv("FILAMENT_DB_EXPORT", FILAMENT_DB_FIXTURE);
+      vi.stubEnv("FILAMENTPROFILES_API_KEY", undefined);
+      vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus");
+      vi.setSystemTime(new Date("2026-11-28T10:00:00Z"));
+      const shown = await run(["3dfp", "filament", "32336"]);
+      expect(shown).toMatchObject({ code: 0, stderr: "" });
+      expect(shown.stdout).toContain(
+        "Creality PETG Basic Transparent Wine Red (3DFilamentProfiles #32336)",
+      );
+      expect(shown.stdout).toContain(
+        "From filament-db's export, fetched 2026-11-27 (no API call).",
+      );
+      expect(server.requests).toHaveLength(0);
+    });
+
     it("prints a record as snake_case JSON", async () => {
       const report = JSON.parse((await run(["3dfp", "filament", "101", "--json"])).stdout);
       expect(report).toMatchObject({
@@ -340,33 +357,22 @@ describe("bambu-hando 3dfp", () => {
       expect((await run(["3dfp", "search"])).code).toBe(2);
     });
 
-    it("waits for the month-end fill unless --now, and keeps the reserve", async () => {
-      const early = await run(["3dfp", "fill"]);
-      expect(early).toMatchObject({
-        code: 0,
-        stdout: "Nothing to do: the month-end fill starts on 2026-11-28 (UTC); --now fills now.\n",
-      });
+    it("says the month-end fill moved to filament-db, with or without the old flags", async () => {
+      for (const argv of [
+        ["3dfp", "fill"],
+        ["3dfp", "fill", "--now", "--reserve", "970"],
+        ["3dfp", "--now", "fill"],
+        ["3dfp", "--reserve", "50", "fill"],
+        ["3dfp", "--reserve=50", "fill", "--now"],
+      ]) {
+        expect(await run(argv)).toEqual({
+          code: 2,
+          stdout: "",
+          stderr:
+            "bambu-hando: error: the month-end fill moved to filament-db: run `filament-db 3dfp fill` instead\n",
+        });
+      }
       expect(server.requests).toHaveLength(0);
-
-      const filled = await run(["3dfp", "fill", "--now", "--reserve", "970"]);
-      expect(filled.code).toBe(0);
-      expect(filled.stdout).toMatch(
-        /^Filled the catalog: \d+ API calls, 1 full record; 3 filaments from 2 brands\. Stopped: .*kept in reserve\n$/,
-      );
-      expect(server.requests[0]?.path).toBe("/api/v1/my/spools");
-      expect(server.requests[1]?.path).toBe("/api/v1/filaments/101");
-      expect(server.quota.remaining).toBe(970);
-    });
-
-    it("doesn't spend the reserve on the spool list either", async () => {
-      await run(["3dfp", "filament", "101"]);
-      const left = server.quota.remaining;
-      const before = server.requests.length;
-      const filled = await run(["3dfp", "fill", "--now", "--reserve", String(left)]);
-      expect(filled.code).toBe(0);
-      expect(filled.stdout).toMatch(/^Filled the catalog: 0 API calls, /);
-      expect(server.requests.slice(before).map((r) => r.path)).toEqual([]);
-      expect(server.quota.remaining).toBe(left);
     });
 
     it("reports what the catalog holds without a call", async () => {
