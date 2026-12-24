@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { main } from "../src/cli.js";
+import { accountId } from "../src/filamentProfilesCache.js";
 import { configDir } from "../src/paths.js";
 import { removeSecret, SECRETS, storeSecret } from "../src/secrets.js";
 import { rememberConsole } from "../src/tuiSettings.js";
@@ -118,7 +119,8 @@ describe("bambu-hando 3dfp sync", () => {
   const writes = () =>
     tdfp.requests.filter((r) => r.method !== "GET").map((r) => [r.method, r.path, r.body]);
   const linkFile = () => join(configDir(process.platform, home, {}), "3dfp-links.json");
-  const savedLinks = async () => JSON.parse(await readFile(linkFile(), "utf-8")).books[0].links;
+  const savedBook = async () => JSON.parse(await readFile(linkFile(), "utf-8")).books[0];
+  const savedLinks = async () => (await savedBook()).links;
 
   it("shows the plan on a dry run and changes nothing", async () => {
     const { code, stdout, stderr } = await sync("--dry-run");
@@ -156,6 +158,7 @@ describe("bambu-hando 3dfp sync", () => {
   });
 
   it("links, pushes the weight and tag in one call, and keeps the link privately", async () => {
+    spoolease.spools = [seSpool({ added_time: "1731600000" })];
     answer = true;
     const { code, stdout } = await sync();
     expect(code).toBe(0);
@@ -183,7 +186,18 @@ describe("bambu-hando 3dfp sync", () => {
         agreed: { spoolease: 564, tdfp: 564 },
         tag: "04A1B2C3D4E5F6",
         linkedAt: "2026-11-15T13:00:00.000Z",
+        fingerprint: {
+          slicerFilament: "P4840583",
+          addedTime: 1_731_600_000,
+          filamentId: 101,
+          spooleaseGrams: 564,
+          tdfpGrams: 564,
+          labelGrams: 1000,
+        },
       },
+    ]);
+    expect((await savedBook()).filaments).toEqual([
+      { code: "P4840583", filamentId: 101, how: "linked", at: "2026-11-15T13:00:00.000Z" },
     ]);
     expect((await stat(linkFile())).mode & 0o777).toBe(0o600);
 
@@ -208,6 +222,84 @@ describe("bambu-hando 3dfp sync", () => {
       /The unreadable spool link file was kept as .*3dfp-links\.json\.damaged-/,
     );
     expect(await savedLinks()).toHaveLength(1);
+  });
+
+  it("upgrades a version 1 book in place when nothing changes, filling its fingerprints and filament links", async () => {
+    tdfp.spools = [serverSpool({ remaining_grams: 564, external_id: "spoolease:1" })];
+    await mkdir(dirname(linkFile()), { recursive: true });
+    const v1Link = {
+      spoolease: "1",
+      tdfp: "ABC123",
+      agreed: { spoolease: 564, tdfp: 564 },
+      tag: "04A1B2C3D4E5F6",
+      linkedAt: "2026-11-01T10:00:00.000Z",
+    };
+    const other = { account: "someone-else", console: "elsewhere", links: [v1Link] };
+    const account = accountId(TEST_API_KEY);
+    const ours = { account, console: "127.0.0.1", links: [v1Link] };
+    await writeFile(linkFile(), JSON.stringify({ version: 1, books: [other, ours] }), "utf-8");
+
+    const { stdout } = await sync();
+    expect(stdout).toMatch(/\nNothing to change\.\n$/);
+    expect(writes()).toEqual([]);
+    const saved = JSON.parse(await readFile(linkFile(), "utf-8"));
+    expect(saved.version).toBe(2);
+    expect(saved.books[0]).toMatchObject({ account: "someone-else", links: [v1Link] });
+    expect(saved.books[1]).toMatchObject({
+      account,
+      links: [
+        {
+          ...v1Link,
+          fingerprint: {
+            slicerFilament: "P4840583",
+            addedTime: null,
+            filamentId: 101,
+            spooleaseGrams: 564,
+            tdfpGrams: 564,
+          },
+        },
+      ],
+      filaments: [{ code: "P4840583", filamentId: 101, how: "linked" }],
+    });
+  });
+
+  it("refuses with exit 2 a link file a newer bambu-hando wrote, planning and writing nothing", async () => {
+    await mkdir(dirname(linkFile()), { recursive: true });
+    const newer = JSON.stringify({ version: 3, books: [] });
+    await writeFile(linkFile(), newer, "utf-8");
+    const { code, stdout, stderr } = await sync("--yes");
+    expect({ code, stdout }).toEqual({ code: 2, stdout: "" });
+    expect(stderr).toBe(
+      "bambu-hando: error: the spool link file ~/.config/bambu-hando/3dfp-links.json was made by a newer bambu-hando (version 3): update bambu-hando to use it\n",
+    );
+    expect(writes()).toEqual([]);
+    expect(await readFile(linkFile(), "utf-8")).toBe(newer);
+  });
+
+  it("refuses with exit 2 while another sync holds the lock, reading and writing nothing", async () => {
+    const lock = join(configDir(process.platform, home, {}), "3dfp-sync.lock");
+    await mkdir(dirname(lock), { recursive: true });
+    // The parent process is alive: it stands for another run holding the lock.
+    await writeFile(lock, `${process.ppid}\n`, "utf-8");
+    const before = tdfp.requests.length;
+    const { code, stdout, stderr } = await sync("--yes");
+    expect({ code, stdout }).toEqual({ code: 2, stdout: "" });
+    expect(stderr).toBe(
+      `bambu-hando: error: another bambu-hando sync or import is running (pid ${process.ppid}): try again once it's done (if no bambu-hando is running, delete ~/.config/bambu-hando/3dfp-sync.lock)\n`,
+    );
+    expect(tdfp.requests.length).toBe(before);
+    expect(spoolease.requests.filter((r) => r.path === "/api/spools")).toEqual([]);
+    await expect(stat(linkFile())).rejects.toThrow();
+    expect(await readFile(lock, "utf-8")).toBe(`${process.ppid}\n`);
+  });
+
+  it("releases the lock when it's done, and when it fails", async () => {
+    const lock = join(configDir(process.platform, home, {}), "3dfp-sync.lock");
+    expect((await sync("--yes")).code).toBe(0);
+    await expect(stat(lock)).rejects.toThrow();
+    tdfp.quota.remaining = 0;
+    expect((await sync("--yes", "--refresh")).code).toBe(2);
+    await expect(stat(lock)).rejects.toThrow();
   });
 
   it("applies without asking with --yes", async () => {
@@ -314,6 +406,9 @@ describe("bambu-hando 3dfp sync", () => {
     expect(await savedLinks()).toMatchObject([
       { spoolease: "1", tdfp: "NEW001", tag: "04A1B2C3D4E5F6" },
     ]);
+    expect((await savedBook()).filaments).toEqual([
+      { code: "P4840583", filamentId: 101, how: "added", at: "2026-11-15T13:00:00.000Z" },
+    ]);
   });
 
   it("takes the user's pairing and unlinks on request", async () => {
@@ -323,7 +418,7 @@ describe("bambu-hando 3dfp sync", () => {
     ];
     const ambiguous = await sync("--dry-run");
     expect(ambiguous.stdout).toContain(
-      "Choose    #1 Sunlu PETG 2.0 Vivid Yellow: several 3DFP spools fit (ABC123, DEF456): pick one with --link 1=<code>",
+      "Choose    #1 Sunlu PETG 2.0 Vivid Yellow: several 3DFP spools fit (ABC123, DEF456): pick one with --link 1=<code>; the others are then offered to import",
     );
 
     await sync("--yes", "--link", "1=DEF456");
@@ -332,6 +427,335 @@ describe("bambu-hando 3dfp sync", () => {
     const unlinked = await sync("--yes", "--unlink", "1");
     expect(unlinked.stdout).toContain("Unlink    #1 ↔ DEF456: as asked");
     expect(await savedLinks()).toEqual([]);
+  });
+
+  it("never adds back a spool deleted on 3DFP, asking while filament is left until answered", async () => {
+    await sync("--yes");
+    tdfp.spools = [];
+    const first = await sync("--yes", "--refresh");
+    expect(first.stdout).toContain(
+      [
+        "Unlink    #1 ↔ ABC123: 3DFilamentProfiles has no spool ABC123 any more",
+        "Choose    #1 Sunlu PETG 2.0 Vivid Yellow: its 3DFP spool was deleted, with 564 g left here",
+        "          --restore 1: add it to 3DFP again; --local 1: keep it on SpoolEase only",
+      ].join("\n"),
+    );
+    const before = writes().length;
+    const again = await sync("--yes", "--refresh");
+    expect(again.stdout).toContain("its 3DFP spool was deleted, with 564 g left here");
+    expect(again.stdout).toMatch(/\nNothing to change\.\n$/);
+    expect(writes()).toHaveLength(before);
+
+    const local = await sync("--yes", "--local", "1");
+    expect(local.stdout).toContain(
+      "Local     #1 Sunlu PETG 2.0 Vivid Yellow: kept off 3DFP, as answered",
+    );
+    expect(local.stdout).toContain("Done: 1 change applied (0 API calls");
+    expect((await savedBook()).answers).toEqual([
+      { kind: "deleted-on-3dfp", key: "spool:1@", at: "2026-11-15T13:00:00.000Z" },
+      { kind: "local-only", key: "spool:1@", at: "2026-11-15T13:00:00.000Z" },
+    ]);
+    expect(writes()).toHaveLength(before);
+  });
+
+  it("asks about a spool deleted in SpoolEase, keeping its link, and sets 3DFP's to 0 g once used up", async () => {
+    await sync("--yes");
+    spoolease.spools = [];
+    const asked = await sync("--yes");
+    expect(asked.stdout).toContain(
+      [
+        "Choose    #1 ↔ ABC123 Sunlu PETG Vivid Yellow: SpoolEase has no spool #1 any more (564 g left at the last sync)",
+        "          --used-up 1: used up or given away (3DFP set to 0 g); --restore 1: deleted by mistake (then `bambu-hando 3dfp import ABC123`); --keep 1: keep 3DFP's as it is",
+      ].join("\n"),
+    );
+    expect(await savedLinks()).toMatchObject([{ spoolease: "1", tdfp: "ABC123" }]);
+
+    const before = writes().length;
+    const { stdout } = await sync("--yes", "--used-up", "1");
+    expect(stdout).toContain(
+      "Unlink    #1 ↔ ABC123: SpoolEase has no spool #1 any more, used up; set to 0 g on 3DFP, SpoolEase ID cleared on 3DFP",
+    );
+    expect(writes().slice(before)).toEqual([
+      [
+        "PATCH",
+        "/api/v1/my/spools",
+        [{ short_code: "ABC123", remaining_grams: 0, external_id: null }],
+      ],
+    ]);
+    expect(await savedLinks()).toEqual([]);
+    expect((await savedBook()).answers).toEqual([
+      { kind: "used-up", key: "tdfp:ABC123", at: "2026-11-15T13:00:00.000Z" },
+    ]);
+    const after = await sync("--yes", "--refresh");
+    expect(after.stdout).not.toContain("ABC123");
+  });
+
+  describe("the Overture case: an old and a new formula under one name, 3DFP knowing only the new", () => {
+    const oldFormula = () => seSpool({ id: "2", slicer_filament: "POLD", tag_id: "" });
+    const searchCatalog = async () =>
+      expect(
+        await main(["3dfp", "search", "--online", "Sunlu PETG Vivid Yellow"], {
+          stdout: () => {},
+          stderr: () => {},
+        }),
+      ).toBe(0);
+
+    it("tells them apart with --distinct, then keeps the old formula off 3DFP with --local", async () => {
+      spoolease.spools = [seSpool({ slicer_filament: "PNEW" }), oldFormula()];
+      await searchCatalog();
+      const first = await sync("--dry-run");
+      expect(first.stdout).toContain(
+        [
+          "Choose    #2 Sunlu PETG 2.0 Vivid Yellow: 3DFP spool ABC123 fits it and #1: --link 2=ABC123 links this one, and the others are then offered as new 3DFP spools",
+          "          or --distinct 2=ABC123 if ABC123 is another filament (a different formula, say); --duplicate 1=2 if #1 is this spool entered twice",
+        ].join("\n"),
+      );
+
+      const told = await sync("--yes", "--distinct", "2=ABC123");
+      expect(told.stdout).toContain("Link      #1 Sunlu PETG 2.0 Vivid Yellow ↔ ABC123");
+      expect(told.stdout).toContain(
+        "Choose    #2 Sunlu PETG 2.0 Vivid Yellow: not on 3DFP, and no catalog filament fits",
+      );
+      const local = await sync("--yes", "--local", "2");
+      expect(local.stdout).toContain(
+        "Local     #2 Sunlu PETG 2.0 Vivid Yellow: kept off 3DFP, as answered",
+      );
+      expect((await savedBook()).answers).toEqual([
+        { kind: "distinct", key: "code:POLD|filament:101", at: "2026-11-15T13:00:00.000Z" },
+        { kind: "local-only", key: "code:POLD", at: "2026-11-15T13:00:00.000Z", seen: [] },
+      ]);
+
+      // Another spool of the old formula stays off 3DFP too, with nothing asked.
+      spoolease.spools = [...spoolease.spools, seSpool({ id: "3", slicer_filament: "POLD" })];
+      const later = await sync("--yes");
+      expect(later.stdout).toContain("Local     #3 Sunlu PETG 2.0 Vivid Yellow: kept off 3DFP");
+      expect(later.stdout).toMatch(/\nNothing to change\.\n$/);
+    });
+
+    it("asks about the old formula once the new one is linked, and adds it as the nearest with a note", async () => {
+      spoolease.spools = [seSpool({ slicer_filament: "PNEW" })];
+      await searchCatalog();
+      await sync("--yes");
+      spoolease.spools = [...spoolease.spools, oldFormula()];
+      const asked = await sync("--dry-run");
+      expect(asked.stdout).toContain(
+        [
+          "Choose    #2 Sunlu PETG 2.0 Vivid Yellow: fits #101 Sunlu PETG Vivid Yellow, which custom filament PNEW already is: the same name for another filament?",
+          "          --same 2=101: the same filament; --local 2: keep its custom filament off 3DFP; or --add 2=<filament> --note 2=<text> as the nearest",
+        ].join("\n"),
+      );
+      const before = writes().length;
+      const { stdout } = await sync(
+        "--yes",
+        "--add",
+        "2=101",
+        "--note",
+        "2=old formula, before 2025",
+      );
+      expect(stdout).toContain(
+        'Add       #2 Sunlu PETG 2.0 Vivid Yellow to 3DFP as #101 Sunlu PETG Vivid Yellow at 564 g, notes "old formula, before 2025"',
+      );
+      expect(writes().slice(before)).toEqual([
+        [
+          "POST",
+          "/api/v1/my/spools",
+          {
+            filament_id: 101,
+            remaining_grams: 564,
+            external_id: "spoolease:2",
+            notes: "old formula, before 2025",
+          },
+        ],
+      ]);
+    });
+  });
+
+  it("asks when a linked spool's filament changes, and keeps the link with --keep", async () => {
+    await sync("--yes");
+    spoolease.spools = [seSpool({ slicer_filament: "P9" })];
+    const asked = await sync("--yes");
+    expect(asked.stdout).toContain(
+      [
+        "Choose    #1 Sunlu PETG 2.0 Vivid Yellow ↔ ABC123 Sunlu PETG Vivid Yellow: the filament changed since they were linked (SpoolEase's custom filament P4840583 → P9)",
+        "          --keep 1: the link is right; --forget 1: unlink them, they're different filaments",
+      ].join("\n"),
+    );
+    expect(await savedLinks()).toMatchObject([{ spoolease: "1", tdfp: "ABC123" }]);
+
+    await sync("--yes", "--keep", "1");
+    expect((await savedBook()).filaments).toEqual([
+      { code: "P4840583", filamentId: 101, how: "linked", at: "2026-11-15T13:00:00.000Z" },
+      { code: "P9", filamentId: 101, how: "answered", at: "2026-11-15T13:00:00.000Z" },
+    ]);
+    expect(await savedLinks()).toMatchObject([{ fingerprint: { slicerFilament: "P9" } }]);
+    expect((await sync("--yes")).stdout).toMatch(/\nNothing to change\.\n$/);
+  });
+
+  it("replaces a 3DFP spool whose filament changed with --replace: a new spool, the old at 0 g", async () => {
+    await sync("--yes");
+    tdfp.spools = [
+      serverSpool({
+        filament_id: 202,
+        remaining_grams: 564,
+        bambu_tag_id: "04A1B2C3D4E5F6",
+        external_id: "spoolease:1",
+      }),
+    ];
+    const asked = await sync("--dry-run", "--refresh");
+    expect(asked.stdout).toContain(
+      "--keep 1: the link is right; --replace 1: a new 3DFP spool of #101 for it, ABC123 set to 0 g (2 API calls); --forget 1: unlink them, they're different filaments",
+    );
+    const before = writes().length;
+    const { code, stdout } = await sync("--yes", "--replace", "1");
+    expect(code).toBe(0);
+    expect(stdout).toContain(
+      "Replace   #1 Sunlu PETG 2.0 Vivid Yellow ↔ ABC123: a new 3DFP spool of filament #101 at 564 g, with its tag; ABC123 set to 0 g",
+    );
+    expect(writes().slice(before)).toEqual([
+      [
+        "POST",
+        "/api/v1/my/spools",
+        {
+          filament_id: 101,
+          remaining_grams: 564,
+          bambu_tag_id: "04A1B2C3D4E5F6",
+          external_id: "spoolease:1",
+          notes: "replaces ABC123",
+        },
+      ],
+      [
+        "PATCH",
+        "/api/v1/my/spools",
+        [{ short_code: "ABC123", remaining_grams: 0, external_id: null }],
+      ],
+    ]);
+    expect(await savedLinks()).toMatchObject([{ spoolease: "1", tdfp: "NEW001" }]);
+  });
+
+  it("leaves a spool entered twice alone with --duplicate, naming the record to delete", async () => {
+    spoolease.spools = [seSpool(), seSpool({ id: "2", tag_id: "" })];
+    const { stdout } = await sync("--yes", "--duplicate", "2=1");
+    expect(stdout).toContain("Link      #1 Sunlu PETG 2.0 Vivid Yellow ↔ ABC123");
+    expect(stdout).toContain(
+      "Duplicate #2 Sunlu PETG 2.0 Vivid Yellow: the same spool as #1: delete #2 in SpoolEase by hand",
+    );
+    expect((await savedBook()).answers).toEqual([
+      { kind: "duplicate", key: "spool:2@|spool:1@", at: "2026-11-15T13:00:00.000Z" },
+    ]);
+  });
+
+  it("syncs only the spools given with --only, leaving the others' links and 3DFP spools alone", async () => {
+    await sync("--yes");
+    const linked = await savedLinks();
+    spoolease.spools = [
+      seSpool({ weight_current: "700" }),
+      seSpool({
+        id: "2",
+        tag_id: "",
+        color_name: "Black",
+        color_code: "000000FF",
+        slicer_filament: "PBLACK",
+      }),
+    ];
+    tdfp.filaments = [
+      serverFilament(),
+      serverFilament({ id: 202, color: "Black", rgb: "#000000" }),
+    ];
+    expect(
+      await main(["3dfp", "search", "--online", "Sunlu PETG Black"], {
+        stdout: () => {},
+        stderr: () => {},
+      }),
+    ).toBe(0);
+    const before = writes().length;
+    const { stdout } = await sync("--yes", "--only", "2");
+    expect(stdout).toContain("Only #2: every other spool is left as it is.");
+    expect(stdout).not.toContain("#1 ");
+    expect(writes().slice(before)).toMatchObject([
+      ["POST", "/api/v1/my/spools", { filament_id: 202, external_id: "spoolease:2" }],
+    ]);
+    expect(await savedLinks()).toMatchObject([linked[0], { spoolease: "2", tdfp: "NEW001" }]);
+  });
+
+  describe("several spools of one filament", () => {
+    const twins = () => {
+      spoolease.spools = [
+        seSpool({ id: "1", tag_id: "04AA00000000AA" }),
+        seSpool({ id: "2", tag_id: "04BB00000000BB" }),
+      ];
+      tdfp.spools = [
+        serverSpool({ short_code: "ABC123", remaining_grams: 564, bambu_tag_id: "04BB00000000BB" }),
+        serverSpool({ short_code: "DEF456", remaining_grams: 564, bambu_tag_id: "04AA00000000AA" }),
+      ];
+    };
+    const tagReads = () =>
+      tdfp.requests.filter((r) => r.method === "GET" && /^\/api\/v1\/my\/spools\/./.test(r.path));
+
+    it("reads the 3DFP tags nothing else could stand in for, once, and pairs by them", async () => {
+      twins();
+      const { code, stdout } = await sync("--dry-run");
+      expect(code).toBe(0);
+      expect(stdout).toContain(
+        "Read the tags of 2 3DFP spools to tell them apart (2 API calls).\n",
+      );
+      expect(stdout).toContain(
+        "Link      #1 Sunlu PETG 2.0 Vivid Yellow ↔ DEF456 Sunlu PETG Vivid Yellow (same tag)",
+      );
+      expect(stdout).toContain(
+        "Link      #2 Sunlu PETG 2.0 Vivid Yellow ↔ ABC123 Sunlu PETG Vivid Yellow (same tag)",
+      );
+      expect(tagReads().map((r) => r.path)).toEqual([
+        "/api/v1/my/spools/ABC123",
+        "/api/v1/my/spools/DEF456",
+      ]);
+      const again = await sync("--dry-run");
+      expect(again.stdout).not.toContain("Read the tags");
+      expect(again.stdout).toContain("(same tag)");
+      expect(tagReads()).toHaveLength(2);
+    });
+
+    it("leaves them asked, never guessed, when the quota can't cover the reads", async () => {
+      twins();
+      tdfp.quota.remaining = 1;
+      const { code, stdout } = await sync("--yes");
+      expect(code).toBe(0);
+      expect(stdout).toContain(
+        "Tags not read: the monthly 3DFilamentProfiles API quota is used up until 2026-12-01 00:00 UTC. The spools below stay asked.\n",
+      );
+      expect(stdout).toContain("Choose    #1 Sunlu PETG 2.0 Vivid Yellow: several 3DFP spools fit");
+      expect(tagReads()).toEqual([]);
+      expect(writes()).toEqual([]);
+    });
+
+    it("shows what tells them apart, and pairs them any way with --pair-any", async () => {
+      spoolease.spools = [
+        seSpool({ id: "1", tag_id: "", assigned_location: "Shelf" }),
+        seSpool({ id: "2", tag_id: "", weight_current: "755", added_time: "99999999999999999" }),
+      ];
+      tdfp.spools = [
+        serverSpool({ short_code: "ABC123", remaining_grams: 564, location: "Shelf" }),
+        serverSpool({ short_code: "DEF456", remaining_grams: 565, location: "Shelf" }),
+      ];
+      const asked = await sync("--dry-run");
+      expect(asked.stdout).toContain(
+        "          #1: 564 g, belongs on Shelf; ABC123: 564 g, on Shelf; DEF456: 565 g, on Shelf\n",
+      );
+      expect(asked.stdout).toContain("--pair-any 1 pairs them any way");
+      const { code, stdout } = await sync("--yes", "--pair-any", "1");
+      expect(code).toBe(0);
+      expect(stdout).toContain("↔ ABC123 Sunlu PETG Vivid Yellow (paired any way, as answered)");
+      expect((await savedLinks()).map((l: { tdfp: string }) => l.tdfp).sort()).toEqual([
+        "ABC123",
+        "DEF456",
+      ]);
+    });
+  });
+
+  it("refuses an answer no question asks for", async () => {
+    expect(await sync("--dry-run", "--used-up", "1")).toMatchObject({
+      code: 2,
+      stderr: "bambu-hando: error: #1 has no question that --used-up answers\n",
+    });
   });
 
   it("stops before sending anything when the quota can't cover the plan", async () => {
@@ -345,7 +769,17 @@ describe("bambu-hando 3dfp sync", () => {
   });
 
   it("refuses choices and arguments it can't use", async () => {
-    for (const args of [["--link", "1"], ["--add", "1=abc"], ["--unlink", ""], ["extra"]]) {
+    for (const args of [
+      ["--link", "1"],
+      ["--add", "1=abc"],
+      ["--unlink", ""],
+      ["--same", "1=x"],
+      ["--same", "1=0"],
+      ["--add", "1=0"],
+      ["--note", "1"],
+      ["--note", `1=${"x".repeat(501)}`],
+      ["extra"],
+    ]) {
       const { code, stderr } = await sync("--dry-run", ...args);
       expect(code).toBe(2);
       expect(stderr).toContain("Usage: bambu-hando 3dfp sync");

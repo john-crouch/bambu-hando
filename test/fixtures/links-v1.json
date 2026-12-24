@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "books": [
+    {
+      "account": "acct1",
+      "console": "console-a",
+      "links": [
+        {
+          "spoolease": "1",
+          "tdfp": "ABC123",
+          "agreed": { "spoolease": 564, "tdfp": 564 },
+          "tag": "04A1B2C3D4E5F6",
+          "linkedAt": "2026-11-15T13:00:00.000Z"
+        },
+        {
+          "spoolease": "2",
+          "tdfp": "DEF456",
+          "agreed": null,
+          "tag": null,
+          "linkedAt": "2026-11-16T09:30:00.000Z"
+        }
+      ]
+    },
+    {
+      "account": "acct1",
+      "console": "console-b",
+      "links": [
+        {
+          "spoolease": "7",
+          "tdfp": "GHI789",
+          "agreed": { "spoolease": 120, "tdfp": 118 },
+          "tag": "04FFFFFFFFFFFF",
+          "linkedAt": "2026-11-20T08:00:00.000Z"
+        }
+      ]
+    }
+  ]
+}

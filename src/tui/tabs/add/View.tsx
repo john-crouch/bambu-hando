@@ -10,7 +10,7 @@ import { Line, PageBar, type Segment } from "../../ui/index.js";
 import { COLORS } from "../../ui/theme.js";
 import { EditorView } from "../presets/index.js";
 import { ColorDialogView } from "./ColorDialogView.js";
-import { trayText } from "./catalog.js";
+import { PRESET_LABEL, trayText } from "./catalog.js";
 import { FindView } from "./FindView.js";
 import { pageArea } from "./layout.js";
 import { type AddModel, catalogWarnings, ticked } from "./model.js";
@@ -37,7 +37,21 @@ export function statusSegments(model: AddModel, ctx: Ctx): Segment[] {
   const [warning] = model.page === "find" ? catalogWarnings(ctx) : [];
   if (warning) return [{ text: ` ! ${warning}`, color: COLORS.warning }];
   if (model.run?.state === "done" && model.run.results.length > 0)
-    return [{ text: " Selection cleared for the next run", color: COLORS.muted }];
+    return [
+      {
+        text:
+          model.run.sourceLabel === PRESET_LABEL
+            ? " Find's ticks are kept for the next run"
+            : " Selection cleared for the next run",
+        color: COLORS.muted,
+      },
+    ];
+  // Create spool from this preset: the run takes the preset alone, not Find's ticks.
+  if (model.preset)
+    return [
+      { text: " ✓ A spool from a BambuStudio preset", color: COLORS.ok, bold: true },
+      { text: `  ${model.preset.profile?.name ?? ""}`, color: COLORS.muted },
+    ];
   const tray = trayText(ticked(model, ctx));
   if (!tray) return [{ text: " Nothing ticked yet: space ticks a color", color: COLORS.muted }];
   const [count = "", rest = ""] = tray.split(": ");

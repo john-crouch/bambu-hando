@@ -23,7 +23,7 @@ import {
 import { fitText, textWidth, truncate } from "../../ui/text.js";
 import { COLORS } from "../../ui/theme.js";
 import { pageArea } from "./layout.js";
-import type { AddModel, RunModel } from "./model.js";
+import { type AddModel, laneEdits, laneValues, type RunModel } from "./model.js";
 import {
   COLUMN_TITLES,
   failureText,
@@ -132,8 +132,9 @@ const NOTE_COLORS: Record<Note["tone"], string> = {
 const TARGET_LABEL = 11;
 
 /** The targets card: every place the run writes to. */
-function targetRows(ctx: Ctx, width: number): DetailRow[] {
-  const t = runTargets(ctx.values);
+function targetRows(model: AddModel, ctx: Ctx, width: number): DetailRow[] {
+  // A preset's lane runs for its own printers and keeps its presets: the card says what the run does.
+  const t = runTargets(laneValues(model, ctx.values));
   // The words after the URL, fewer of them when the card is narrow, so none is cut.
   const writes = t.createSpools
     ? ["filaments + new spools", "filaments + spools", "+ new spools"]
@@ -202,7 +203,7 @@ function Card({ model, ctx, width }: { model: AddModel; ctx: Ctx; width: number 
         width={width}
         height={5}
       >
-        <Detail rows={targetRows(ctx, inner.width)} width={inner.width} />
+        <Detail rows={targetRows(model, ctx, inner.width)} width={inner.width} />
       </Panel>
     );
   if (run.state === "running") {
@@ -313,9 +314,10 @@ export function planFooterLines(model: AddModel, ctx: Ctx, width: number): Segme
     for (const note of planNotes(
       review.profiles,
       review.plans,
-      ctx.values.overwritePresets,
-      model.planEdits,
-      model.planChanges,
+      laneValues(model, ctx.values).overwritePresets,
+      laneEdits(model),
+      model.preset ? new Map() : model.planChanges,
+      model.preset !== null,
     ))
       lines.push(...noteLines(note.text, NOTE_COLORS[note.tone], width));
   }
@@ -338,8 +340,9 @@ export function PlanView({ model, ctx }: { model: AddModel; ctx: Ctx }) {
     plans,
     run?.progress ?? [],
     run?.stage ?? null,
-    ctx.values.overwritePresets,
-  ).map((row) => (!run && model.planEdits.has(row.code) ? { ...row, edited: true } : row));
+    // A preset's lane keeps its presets whatever Settings says: its rows say so, as its card does.
+    laneValues(model, ctx.values).overwritePresets,
+  ).map((row) => (!run && laneEdits(model).has(row.code) ? { ...row, edited: true } : row));
   const card = cardHeight(model, area.width);
   const footer = planFooterLines(model, ctx, area.width).slice(
     0,

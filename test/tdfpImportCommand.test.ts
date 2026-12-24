@@ -1,9 +1,9 @@
 // ABOUTME: Tests for `bambu-hando 3dfp import`: the plan it shows, asking first, a full import against the stand-ins,
 // ABOUTME: and the sync that follows keeping the new link (by the link file and by the SpoolEase ID on 3DFP).
 
-import { mkdtemp, readdir, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -127,8 +127,24 @@ describe("bambu-hando 3dfp import", () => {
     expect(spoolease.customFilaments).toContain("Pf06dde9");
     expect(spoolease.spools).toHaveLength(1);
     expect(tdfp.spools[0]?.external_id).toBe("spoolease:1");
-    expect(JSON.parse(await readFile(linkFile(), "utf-8")).books[0].links).toMatchObject([
-      { spoolease: "1", tdfp: "izDGMo7fU", agreed: null, tag: null },
+    const book = JSON.parse(await readFile(linkFile(), "utf-8")).books[0];
+    expect(book.links).toMatchObject([
+      {
+        spoolease: "1",
+        tdfp: "izDGMo7fU",
+        agreed: null,
+        tag: null,
+        fingerprint: {
+          slicerFilament: "Pf06dde9",
+          addedTime: null,
+          filamentId: 10512,
+          spooleaseGrams: null,
+          tdfpGrams: 740,
+        },
+      },
+    ]);
+    expect(book.filaments).toMatchObject([
+      { code: "Pf06dde9", filamentId: 10512, how: "imported" },
     ]);
 
     const again = await run("import", "izDGMo7fU", "--printer-preset", X1C_04, "--yes");
@@ -138,6 +154,38 @@ describe("bambu-hando 3dfp import", () => {
     const sync = await run("sync", "--dry-run");
     expect(sync.stdout).not.toContain("3DFP only");
     expect(sync.stdout).toContain("#1 SUNLU PETG Elite Mildewed Red ↔ izDGMo7fU");
+  });
+
+  it("refuses with exit 2 while a sync holds the lock, and releases its own when done", async () => {
+    const lock = join(configDir(process.platform, home, {}), "3dfp-sync.lock");
+    await mkdir(dirname(lock), { recursive: true });
+    await writeFile(lock, `${process.ppid}\n`, "utf-8");
+    const refused = await run("import", "izDGMo7fU", "--printer-preset", X1C_04, "--yes");
+    expect({ code: refused.code, stdout: refused.stdout }).toEqual({ code: 2, stdout: "" });
+    expect(refused.stderr).toMatch(
+      /^bambu-hando: error: another bambu-hando sync or import is running \(pid \d+\): try again once it's done/,
+    );
+    expect(spoolease.spools).toHaveLength(0);
+    await expect(readdir(baseFilamentDir(home))).rejects.toThrow();
+
+    await rm(lock);
+    expect((await run("import", "izDGMo7fU", "--printer-preset", X1C_04, "--yes")).code).toBe(0);
+    await expect(readFile(lock, "utf-8")).rejects.toThrow(/ENOENT/);
+  });
+
+  it("refuses with exit 2 a link file a newer bambu-hando wrote", async () => {
+    await mkdir(dirname(linkFile()), { recursive: true });
+    await writeFile(linkFile(), JSON.stringify({ version: 3, books: [] }), "utf-8");
+    const { code, stdout, stderr } = await run(
+      "import",
+      "izDGMo7fU",
+      "--printer-preset",
+      X1C_04,
+      "--yes",
+    );
+    expect({ code, stdout }).toEqual({ code: 2, stdout: "" });
+    expect(stderr).toMatch(/was made by a newer bambu-hando \(version 3\)/);
+    expect(spoolease.spools).toHaveLength(0);
   });
 
   it("exits 0 for a code given twice, and 2 for an unknown printer", async () => {

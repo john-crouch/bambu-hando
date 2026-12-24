@@ -218,6 +218,7 @@ describe("SpoolEaseClient", () => {
         slicerFilament: "P4840583",
         addedTime: 1761955200,
         location: "AMS 1",
+        assignedLocation: "Shelf A",
       },
       {
         id: "2",
@@ -236,6 +237,7 @@ describe("SpoolEaseClient", () => {
         slicerFilament: "",
         addedTime: null,
         location: "Shelf B",
+        assignedLocation: "Shelf B",
       },
     ]);
   });

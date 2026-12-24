@@ -3,12 +3,11 @@
 
 import { parseArgs } from "node:util";
 
-import { QuotaError, type QuotaState, utcMinute } from "./apiQuota.js";
+import { QuotaError, utcMinute } from "./apiQuota.js";
 import { errorMessage } from "./errors.js";
 import { FilamentCatalog } from "./filamentCatalog.js";
 import { filamentName } from "./filamentCatalogSync.js";
 import { FilamentProfilesError, type TdfpSpool } from "./filamentProfiles.js";
-import { forgetSpools, mySpools } from "./filamentProfilesCache.js";
 import {
   connectFilamentProfiles,
   type FilamentProfilesConnection,
@@ -16,7 +15,7 @@ import {
 } from "./filamentProfilesConnect.js";
 import { tildePath } from "./paths.js";
 import { holdsSecret, InvalidSecretError, KEY_ARGUMENT_ERROR } from "./secrets.js";
-import { SpoolEaseClient, type SpoolRecord } from "./spoolease.js";
+import type { SpoolEaseConnection, SpoolRecord } from "./spoolease.js";
 import {
   type ConsoleSettings,
   consoleSettings,
@@ -24,17 +23,29 @@ import {
   spooleaseConnectionFrom,
 } from "./spooleaseConfig.js";
 import { remainingGrams } from "./spoolInventory.js";
-import { linksPath, loadLinks, saveLinks } from "./spoolLinks.js";
+import { linksPath, NewerLinkBookError } from "./spoolLinks.js";
 import {
-  applySync,
-  planSync,
   type SyncChoices,
   type SyncPlan,
   SyncPlanError,
   type SyncRow,
   type WeightVerdict,
 } from "./spoolSync.js";
-import { checkKey, KeyCheckError } from "./sync.js";
+import {
+  applyPlan,
+  EVIDENCE_WHY,
+  outcomeTarget,
+  planReadingTags,
+  quotaLeft,
+  readSyncBasis,
+  seName,
+  spoolFacts,
+  tagNoteLines,
+  tdfpFacts,
+  tdName,
+} from "./spoolSyncSession.js";
+import { KeyCheckError } from "./sync.js";
+import { SyncLockedError, withSyncLock } from "./syncLock.js";
 
 export interface SyncIo {
   stdout: (text: string) => void;
@@ -59,13 +70,44 @@ the plan says to weigh the spool.
 
 A SpoolEase spool not on 3DFP is offered as a new 3DFP spool when exactly one
 filament in the local catalog fits it (see \`bambu-hando 3dfp search --online\`).
+A spool whose custom filament is already linked to a 3DFP filament is added as it.
+
+Nothing deleted on one side is brought back on its own. What the plan can't
+decide (a spool deleted with filament left, a filament that changed, one name
+for two filaments, uneven counts) it asks, naming the options that answer it;
+answers are remembered, and asked again only when what they were about changes.
 
 Options:
-  --dry-run                  Show the plan, change nothing
+  --dry-run                  Show the plan, change nothing (the 3DFP tags a plan needs
+                             are still read, a call each)
   --yes                      Apply without asking
   --link <id>=<code>         Link SpoolEase spool <id> to 3DFP spool <code> (repeatable)
   --add <id>=<filament>      Add SpoolEase spool <id> to 3DFP as filament <filament> (repeatable)
   --unlink <id>              Forget SpoolEase spool <id>'s link (repeatable)
+  --only <id>                Sync SpoolEase spool <id> alone, leaving every other spool as it
+                             is (repeatable): to push a spool just added without waiting
+
+Answers to the plan's questions (each repeatable, each named on its question):
+  --used-up <id>             Spool <id>, deleted in SpoolEase, was used up: 3DFP's goes to 0 g
+  --keep <id>                Spool <id>, deleted in SpoolEase: keep 3DFP's as it is, unlinked;
+                             or spool <id>, whose filament changed: keep its link
+  --replace <id>             Spool <id>, whose filament changed: a new 3DFP spool of its
+                             filament replaces the linked one, which is set to 0 g
+  --forget <id>              Spool <id>, whose filament changed: unlink it, as another filament
+  --restore <id>             Bring back what was deleted: add spool <id> to 3DFP again, or
+                             unlink a spool deleted in SpoolEase by mistake, to import it back
+  --local <id>               Keep spool <id> off 3DFP: one deleted on 3DFP stays on
+                             SpoolEase only; one not on 3DFP keeps its custom filament
+                             (every spool of its CSV code) off 3DFP, until the catalog
+                             has another filament that fits it
+  --pair-any <id>            Spool <id> and the others of its filament nothing tells apart:
+                             pair them any way, the closest weights first
+  --distinct <id>=<code>     Spool <id>'s custom filament isn't 3DFP spool <code>'s filament
+  --same <id>=<filament>     Spool <id>'s custom filament is 3DFP filament <filament>
+  --duplicate <copy>=<kept>  One spool entered twice on one side: two SpoolEase ids, or
+                             two 3DFP codes; <copy> is left alone, to delete by hand
+  --note <id>=<text>         Notes for the 3DFP spool <id> is added as (with --add)
+
   --refresh                  Fetch the whole 3DFP spool list, even when the last one is under an hour old
   --spoolease-host <host>    Console host or IP (env: SPOOLEASE_HOST)
   --spoolease-security-key <key>
@@ -84,6 +126,18 @@ const OPTIONS = {
   link: { type: "string", multiple: true },
   add: { type: "string", multiple: true },
   unlink: { type: "string", multiple: true },
+  only: { type: "string", multiple: true },
+  "used-up": { type: "string", multiple: true },
+  keep: { type: "string", multiple: true },
+  restore: { type: "string", multiple: true },
+  local: { type: "string", multiple: true },
+  replace: { type: "string", multiple: true },
+  forget: { type: "string", multiple: true },
+  "pair-any": { type: "string", multiple: true },
+  distinct: { type: "string", multiple: true },
+  same: { type: "string", multiple: true },
+  duplicate: { type: "string", multiple: true },
+  note: { type: "string", multiple: true },
   refresh: { type: "boolean", default: false },
   "spoolease-host": { type: "string" },
   "spoolease-security-key": { type: "string" },
@@ -92,8 +146,6 @@ const OPTIONS = {
   help: { type: "boolean", short: "h", default: false },
 } as const;
 
-/** Catalog filaments looked at when suggesting what to add a spool as. */
-const CATALOG_LOOKUP = 1000;
 /** Fitting filaments listed when there are several. */
 const SHOWN_FILAMENTS = 5;
 
@@ -103,12 +155,13 @@ function plural(count: number, noun: string, many = `${noun}s`): string {
   return `${count} ${count === 1 ? noun : many}`;
 }
 
-/** "898 of 1000 left this month", or null before the first call. */
-function quotaLeft(quota: QuotaState): string | null {
-  return quota.remaining === null || quota.limit === null
-    ? null
-    : `${quota.exact ? "" : "about "}${quota.remaining} of ${quota.limit} left this month`;
-}
+/** What each pair option takes after its `<SpoolEase id>=`. */
+const PAIR_VALUES: Record<string, string> = {
+  link: "3DFP spool code",
+  add: "filament number",
+  distinct: "3DFP spool code",
+  same: "filament number",
+};
 
 function parsePairs(values: string[], option: string, value: RegExp): Map<string, string> {
   const pairs = new Map<string, string>();
@@ -116,7 +169,7 @@ function parsePairs(values: string[], option: string, value: RegExp): Map<string
     const [id, other, extra] = text.split("=");
     if (extra !== undefined || !id || !/^\S+$/.test(id) || !other || !value.test(other)) {
       throw new SyncUsageError(
-        `--${option} takes <SpoolEase id>=<${option === "link" ? "3DFP spool code" : "filament number"}>, not "${text}"`,
+        `--${option} takes <SpoolEase id>=<${PAIR_VALUES[option]}>, not "${text}"`,
       );
     }
     pairs.set(id.trim(), other.trim());
@@ -124,19 +177,67 @@ function parsePairs(values: string[], option: string, value: RegExp): Map<string
   return pairs;
 }
 
-function parseChoices(values: { link: string[]; add: string[]; unlink: string[] }): SyncChoices {
-  const add = new Map(
-    [...parsePairs(values.add, "add", /^\d+$/)].map(([id, filament]) => [id, Number(filament)]),
-  );
-  for (const id of values.unlink)
-    if (!/^\S+$/.test(id)) throw new SyncUsageError("--unlink takes a SpoolEase spool id");
-  return { link: parsePairs(values.link, "link", /^\S+$/), add, unlink: new Set(values.unlink) };
+/** The most characters 3DFP takes in a spool's notes. */
+const MAX_NOTE = 500;
+
+/** --note's `<id>=<text>`: the text runs to the end, = included. */
+function parseNotes(values: string[]): Map<string, string> {
+  const notes = new Map<string, string>();
+  for (const text of values) {
+    const at = text.indexOf("=");
+    const id = at > 0 ? text.slice(0, at) : "";
+    const note = text.slice(at + 1).trim();
+    // Not quoted: a note may hold anything.
+    if (!/^\S+$/.test(id) || !note) throw new SyncUsageError("--note takes <SpoolEase id>=<text>");
+    if (note.length > MAX_NOTE)
+      throw new SyncUsageError(`--note takes at most ${MAX_NOTE} characters`);
+    notes.set(id, note);
+  }
+  return notes;
 }
 
-const seName = (spool: SpoolRecord): string =>
-  [spool.brand, spool.material, spool.subtype, spool.colorName].filter(Boolean).join(" ");
-const tdName = (spool: TdfpSpool): string =>
-  [spool.brand, spool.material, spool.materialType, spool.color].filter(Boolean).join(" ");
+/** --duplicate's `<copy>=<kept>`: which side they're on, the planner tells. */
+function parseDuplicates(values: string[]): Map<string, string> {
+  const pairs = new Map<string, string>();
+  for (const text of values) {
+    const [copy, kept, more] = text.split("=");
+    if (more !== undefined || !copy || !kept || !/^\S+$/.test(copy) || !/^\S+$/.test(kept))
+      throw new SyncUsageError(`--duplicate takes <copy>=<kept>, not "${text}"`);
+    pairs.set(copy, kept);
+  }
+  return pairs;
+}
+
+const numbered = (pairs: Map<string, string>): Map<string, number> =>
+  new Map([...pairs].map(([id, number]) => [id, Number(number)]));
+
+/** The SpoolEase ids an id-only option was given. */
+function ids(values: string[] | undefined, option: string): Set<string> {
+  for (const id of values ?? [])
+    if (!/^\S+$/.test(id)) throw new SyncUsageError(`--${option} takes a SpoolEase spool id`);
+  return new Set(values ?? []);
+}
+
+function parseChoices(values: SyncValues): SyncChoices {
+  return {
+    link: parsePairs(values.link ?? [], "link", /^\S+$/),
+    add: numbered(parsePairs(values.add ?? [], "add", /^[1-9]\d*$/)),
+    distinct: parsePairs(values.distinct ?? [], "distinct", /^\S+$/),
+    same: numbered(parsePairs(values.same ?? [], "same", /^[1-9]\d*$/)),
+    notes: parseNotes(values.note ?? []),
+    duplicate: parseDuplicates(values.duplicate ?? []),
+    ...(values.only?.length ? { only: ids(values.only, "only") } : {}),
+    unlink: ids(values.unlink, "unlink"),
+    usedUp: ids(values["used-up"], "used-up"),
+    keep: ids(values.keep, "keep"),
+    restore: ids(values.restore, "restore"),
+    local: ids(values.local, "local"),
+    replace: ids(values.replace, "replace"),
+    forget: ids(values.forget, "forget"),
+    pairAny: ids(values["pair-any"], "pair-any"),
+  };
+}
+
 const se = (spool: SpoolRecord): string => `#${spool.id} ${seName(spool)}`;
 
 function weightText(weight: WeightVerdict, tdfp: TdfpSpool, left: number | null): string {
@@ -150,6 +251,15 @@ function weightText(weight: WeightVerdict, tdfp: TdfpSpool, left: number | null)
 
 const LABEL = 10;
 const labelled = (label: string, text: string): string => `${label.padEnd(LABEL)}${text}`;
+const indented = (text: string): string => " ".repeat(LABEL) + text;
+
+/** What could tell a spool and the 3DFP spools that fit it apart: weights, locations, dates. */
+function evidenceLine(spool: SpoolRecord, candidates: readonly TdfpSpool[]): string {
+  return [
+    `#${spool.id}: ${spoolFacts(spool)}`,
+    ...candidates.map((tdfp) => `${tdfp.shortCode}: ${tdfpFacts(tdfp)}`),
+  ].join("; ");
+}
 
 function rowLines(row: SyncRow): string[] {
   if (row.kind === "linked") {
@@ -166,7 +276,9 @@ function rowLines(row: SyncRow): string[] {
           ? "as asked"
           : row.how === "recorded"
             ? "3DFP keeps its SpoolEase ID"
-            : "same brand, material and color";
+            : row.evidence
+              ? EVIDENCE_WHY[row.evidence]
+              : "same brand, material and color";
       return [
         labelled("Link", `${se(row.spool)} ↔ ${row.tdfp.shortCode} ${tdName(row.tdfp)} (${why})`),
         " ".repeat(LABEL) + [weight, tag].filter(Boolean).join("; "),
@@ -189,10 +301,11 @@ function rowLines(row: SyncRow): string[] {
       ? `#${row.filament.id} ${filamentName(row.filament)}`
       : `filament #${row.filamentId}`;
     const grams = row.grams === null ? "at the filament's own weight" : `at ${row.grams} g`;
+    const note = row.note ? `, notes "${row.note}"` : "";
     return [
       labelled(
         "Add",
-        `${se(row.spool)} to 3DFP as ${as} ${grams}${row.tag ? ", with its tag" : ""}`,
+        `${se(row.spool)} to 3DFP as ${as} ${grams}${row.tag ? ", with its tag" : ""}${note}`,
       ),
     ];
   }
@@ -202,16 +315,148 @@ function rowLines(row: SyncRow): string[] {
       replaced: "replaced by --link",
       "spoolease-gone": `SpoolEase has no spool #${row.link.spoolease} any more`,
       "tdfp-gone": `3DFilamentProfiles has no spool ${row.link.tdfp} any more`,
+      "used-up": `SpoolEase has no spool #${row.link.spoolease} any more, used up`,
+      forgotten: "different filaments, as answered",
     }[row.reason];
-    const cleared = row.patch ? "; SpoolEase ID cleared on 3DFP" : "";
+    const written = [
+      row.patch?.remainingGrams === 0 ? "set to 0 g on 3DFP" : null,
+      row.patch?.externalId === null ? "SpoolEase ID cleared on 3DFP" : null,
+    ].filter(Boolean);
+    const cleared = written.length ? `; ${written.join(", ")}` : "";
     return [labelled("Unlink", `#${row.link.spoolease} ↔ ${row.link.tdfp}: ${why}${cleared}`)];
   }
+  if (row.kind === "spoolease-deleted") {
+    const id = row.link.spoolease;
+    const what = row.reused
+      ? `SpoolEase's #${id} is another spool now`
+      : `SpoolEase has no spool #${id} any more`;
+    const left =
+      row.grams === null ? "how much was left is unknown" : `${row.grams} g left at the last sync`;
+    return [
+      labelled("Choose", `#${id} ↔ ${row.tdfp.shortCode} ${tdName(row.tdfp)}: ${what} (${left})`),
+      indented(
+        `--used-up ${id}: used up or given away (3DFP set to 0 g); --restore ${id}: deleted by mistake (then \`bambu-hando 3dfp import ${row.tdfp.shortCode}\`); --keep ${id}: keep 3DFP's as it is`,
+      ),
+    ];
+  }
+  if (row.kind === "changed") {
+    const id = row.spool.id;
+    const print = row.link.fingerprint;
+    const code = row.spool.slicerFilament || "none";
+    const changes = [
+      row.moved.includes("spoolease")
+        ? `SpoolEase's custom filament ${print.slicerFilament} → ${code}`
+        : null,
+      row.moved.includes("3dfp")
+        ? `3DFP's filament #${print.filamentId} → #${row.tdfp.filamentId}`
+        : null,
+    ].filter(Boolean);
+    const why =
+      row.moved.length === 0
+        ? `custom filament ${code} is 3DFP filament #${row.expected}, this 3DFP spool #${row.tdfp.filamentId}`
+        : `the filament changed since they were linked (${changes.join("; ")})`;
+    const replace =
+      row.replaceWith === null
+        ? ""
+        : `; --replace ${id}: a new 3DFP spool of #${row.replaceWith} for it, ${row.tdfp.shortCode} set to 0 g (2 API calls)`;
+    return [
+      labelled("Choose", `${se(row.spool)} ↔ ${row.tdfp.shortCode} ${tdName(row.tdfp)}: ${why}`),
+      indented(
+        `--keep ${id}: the link is right${replace}; --forget ${id}: unlink them, they're different filaments`,
+      ),
+    ];
+  }
+  if (row.kind === "replace") {
+    const as = row.filament
+      ? `#${row.filament.id} ${filamentName(row.filament)}`
+      : `filament #${row.filamentId}`;
+    const grams = row.grams === null ? "at the filament's own weight" : `at ${row.grams} g`;
+    const note = row.note ? `, notes "${row.note}"` : "";
+    return [
+      labelled(
+        "Replace",
+        `${se(row.spool)} ↔ ${row.old.shortCode}: a new 3DFP spool of ${as} ${grams}${row.tag ? ", with its tag" : ""}${note}; ${row.old.shortCode} set to 0 g`,
+      ),
+    ];
+  }
+  if (row.kind === "tdfp-deleted") {
+    const id = row.spool.id;
+    const left = row.grams === null ? "" : `, with ${row.grams} g left here`;
+    return [
+      labelled("Choose", `${se(row.spool)}: its 3DFP spool was deleted${left}`),
+      indented(`--restore ${id}: add it to 3DFP again; --local ${id}: keep it on SpoolEase only`),
+    ];
+  }
+  if (row.kind === "settled" && row.why === "duplicate") {
+    const [record, deleteIt] = row.spool
+      ? [se(row.spool), `delete #${row.spool.id} in SpoolEase by hand`]
+      : row.tdfp
+        ? [
+            `${row.tdfp.shortCode} ${tdName(row.tdfp)}`,
+            `delete ${row.tdfp.shortCode} on 3DFP by hand`,
+          ]
+        : ["", ""];
+    const of = row.spool ? `#${row.of}` : row.of;
+    return [labelled("Duplicate", `${record}: the same spool as ${of}: ${deleteIt}`)];
+  }
+  if (row.kind === "settled") {
+    const spool = row.spool ? se(row.spool) : "";
+    const why = {
+      "local-only": ["Local", "kept off 3DFP, as answered"],
+      "deleted-on-3dfp": ["Local", "deleted on 3DFP, used up"],
+      duplicate: ["Duplicate", "a duplicate"],
+      held: [
+        "Waiting",
+        "a new spool under a linked spool's ID: answer the question about the old one first",
+      ],
+    }[row.why];
+    return [labelled(why[0] ?? "", `${spool}: ${why[1]}`)];
+  }
   if (row.kind === "ambiguous") {
+    const id = row.spool.id;
     const codes = row.candidates.map((c) => c.shortCode).join(", ");
+    const rivals = row.rivals.map((rival) => `#${rival}`).join(", ");
+    const only = row.candidates.length === 1 ? row.candidates[0]?.shortCode : undefined;
+    if (only && row.rivals.length)
+      // B3: more SpoolEase spools than 3DFP ones.
+      return [
+        labelled(
+          "Choose",
+          `${se(row.spool)}: 3DFP spool ${only} fits it and ${rivals}: --link ${id}=${only} links this one, and the others are then offered as new 3DFP spools`,
+        ),
+        indented(
+          `or --distinct ${id}=${only} if ${only} is another filament (a different formula, say); --duplicate ${row.rivals[0]}=${id} if ${row.rivals[0] ? `#${row.rivals[0]}` : ""} is this spool entered twice`,
+        ),
+        indented(evidenceLine(row.spool, row.candidates)),
+      ];
+    const others = row.rivals.length ? ` (and ${rivals})` : "";
+    const after = row.rivals.length ? "" : "; the others are then offered to import";
     return [
       labelled(
         "Choose",
-        `${se(row.spool)}: several 3DFP spools fit (${codes}): pick one with --link ${row.spool.id}=<code>`,
+        `${se(row.spool)}: several 3DFP spools fit (${codes})${others}: pick one with --link ${id}=<code>${after}`,
+      ),
+      indented(
+        `or --distinct ${id}=<code> for one that's another filament (a different formula, say); --duplicate <code>=<code> for a spool entered twice on 3DFP${row.rivals.length ? `; --pair-any ${id} pairs them any way` : ""}`,
+      ),
+      indented(evidenceLine(row.spool, row.candidates)),
+    ];
+  }
+  if (row.kind === "variant") {
+    const id = row.spool.id;
+    const fits = [
+      ...row.filaments.map((f) => `#${f.id} ${filamentName(f)}`),
+      ...row.candidates.map((tdfp) => `3DFP spool ${tdfp.shortCode}`),
+    ].join(", ");
+    const filament = row.filaments[0]?.id ?? row.candidates[0]?.filamentId;
+    const codes = row.codes.join(", ");
+    return [
+      labelled(
+        "Choose",
+        `${se(row.spool)}: fits ${fits}, which custom filament ${codes} already is: the same name for another filament?`,
+      ),
+      indented(
+        `--same ${id}=${filament}: the same filament; --local ${id}: keep its custom filament off 3DFP; or --add ${id}=<filament> --note ${id}=<text> as the nearest`,
       ),
     ];
   }
@@ -225,6 +470,9 @@ function rowLines(row: SyncRow): string[] {
           "Choose",
           `${se(row.spool)}: not on 3DFP, and no catalog filament fits: find it with \`bambu-hando 3dfp search --online "${words}"\`, then --add ${row.spool.id}=<filament>`,
         ),
+        indented(
+          `or --local ${row.spool.id}: keep its custom filament off 3DFP; --note ${row.spool.id}=<text> with --add to say it's the nearest`,
+        ),
       ];
     }
     const shown = row.filaments.slice(0, SHOWN_FILAMENTS).map((f) => `#${f.id} ${filamentName(f)}`);
@@ -237,8 +485,16 @@ function rowLines(row: SyncRow): string[] {
         "Choose",
         `${se(row.spool)}: not on 3DFP; catalog filaments that fit: ${shown.join(", ")}${more}: pick one with --add ${row.spool.id}=<filament>`,
       ),
+      indented(`or --local ${row.spool.id}: keep its custom filament off 3DFP`),
     ];
   }
+  if (row.kind === "zero")
+    return [
+      labelled(
+        "Finish",
+        `${row.tdfp.shortCode} ${tdName(row.tdfp)}: set to 0 g and its SpoolEase ID cleared (an earlier sync's update of it didn't go through)`,
+      ),
+    ];
   return [
     labelled(
       "3DFP only",
@@ -251,16 +507,20 @@ function reportSetAside(setAside: string | null, io: SyncIo): void {
   if (setAside) io.stderr(`The unreadable spool link file was kept as ${tildePath(setAside)}.\n`);
 }
 
-async function run(argv: string[], io: SyncIo): Promise<number> {
-  // Before parsing: parseArgs quotes an unknown option, and a key typed there would be printed back.
-  if (argv.some(holdsSecret)) throw new SyncUsageError(KEY_ARGUMENT_ERROR);
-  const { values, positionals } = parseArgs({
+const parse = (argv: string[]) =>
+  parseArgs({
     args: argv,
     options: OPTIONS,
     allowPositionals: true,
     allowNegative: true,
     strict: true,
   });
+type SyncValues = ReturnType<typeof parse>["values"];
+
+async function run(argv: string[], io: SyncIo): Promise<number> {
+  // Before parsing: parseArgs quotes an unknown option, and a key typed there would be printed back.
+  if (argv.some(holdsSecret)) throw new SyncUsageError(KEY_ARGUMENT_ERROR);
+  const { values, positionals } = parse(argv);
   if (values.help) {
     io.stdout(SYNC_USAGE);
     return 0;
@@ -268,11 +528,7 @@ async function run(argv: string[], io: SyncIo): Promise<number> {
   // Not quoted: a pasted key without its prefix would be printed back.
   if (positionals.length > 0)
     throw new SyncUsageError("sync takes options only, no other arguments");
-  const choices = parseChoices({
-    link: values.link ?? [],
-    add: values.add ?? [],
-    unlink: values.unlink ?? [],
-  });
+  const choices = parseChoices(values);
   let settings: ConsoleSettings;
   try {
     settings = await consoleSettings(values);
@@ -295,55 +551,48 @@ async function run(argv: string[], io: SyncIo): Promise<number> {
   } catch (err) {
     throw err instanceof MissingKeyError ? new SyncUsageError(err.message) : err;
   }
-  const spoolease = new SpoolEaseClient(connection);
-  await checkKey(spoolease);
-  const seSpools = await spoolease.listSpools();
-  const listed = await mySpools(api.client, { account: api.account, refresh: values.refresh });
-  const { links, warning, linkedElsewhere } = await loadLinks(
-    linksPath(),
-    api.account,
-    connection.host,
-  );
-  if (warning) io.stderr(`${warning}\n`);
+  return withSyncLock(() => planAndApply(io, values, choices, api, connection));
+}
+
+/** Reads both sides and the links, plans, asks and applies: under the sync lock, so no other run changes them meanwhile. */
+async function planAndApply(
+  io: SyncIo,
+  values: SyncValues,
+  choices: SyncChoices,
+  api: FilamentProfilesConnection,
+  connection: SpoolEaseConnection,
+): Promise<number> {
+  const basis = await readSyncBasis(api, connection, { refresh: values.refresh });
+  if (basis.linkWarning) io.stderr(`${basis.linkWarning}\n`);
 
   const catalog = FilamentCatalog.open();
   let plan: SyncPlan;
+  // Spools of one filament nothing else tells apart: their 3DFP tags are read (a call each), then planned again (A2).
+  let tagNotes: string[];
   try {
-    plan = planSync({
-      spoolease: seSpools,
-      tdfp: listed.spools,
-      links,
-      choices,
-      filamentsFor: (spool) =>
-        catalog.search({ words: `${spool.brand} ${spool.material}` }, CATALOG_LOOKUP),
-      filamentById: (id) => catalog.get(id)?.filament ?? null,
-      linkedElsewhere,
-      now: new Date(),
-    });
+    const planned = await planReadingTags(api, basis, choices, catalog, new Date());
+    plan = planned.plan;
+    tagNotes = tagNoteLines(planned.reads);
   } finally {
     catalog.close();
   }
 
-  const fetched = listed.fromCache
-    ? `list from ${utcMinute(listed.fetchedAt)}: no API call`
+  const fetched = basis.fromCache
+    ? `list from ${utcMinute(basis.fetchedAt)}: no API call`
     : "1 API call";
   io.stdout(
-    `Spool sync: SpoolEase ${connection.host} (${plural(seSpools.length, "spool")}) · 3DFilamentProfiles (${plural(listed.spools.length, "spool")}, ${fetched})\n\n`,
+    `Spool sync: SpoolEase ${connection.host} (${plural(basis.spoolease.length, "spool")}) · 3DFilamentProfiles (${plural(basis.tdfp.length, "spool")}, ${fetched})\n\n`,
   );
+  if (tagNotes.length) io.stdout(`${tagNotes.join("\n")}\n\n`);
+  if (choices.only) {
+    const spools = [...choices.only].map((id) => `#${id}`).join(", ");
+    io.stdout(`Only ${spools}: every other spool is left as it is.\n\n`);
+  }
   const lines = plan.rows.flatMap(rowLines);
   if (lines.length) io.stdout(`${lines.join("\n")}\n\n`);
 
   if (plan.changes === 0) {
-    if (!values["dry-run"])
-      reportSetAside(
-        await saveLinks(
-          linksPath(),
-          api.account,
-          connection.host,
-          (await applySync(plan, api.client)).links,
-        ),
-        io,
-      );
+    if (!values["dry-run"]) reportSetAside((await applyPlan(api, basis, plan)).setAside, io);
     io.stdout("Nothing to change.\n");
     return 0;
   }
@@ -366,23 +615,12 @@ async function run(argv: string[], io: SyncIo): Promise<number> {
     }
   }
 
-  await api.ledger.ensure(plan.calls);
   const failures: string[] = [];
-  const applied = await applySync(plan, api.client, (outcome) => {
-    if (outcome.ok) return;
-    const row = outcome.row;
-    const what =
-      row.kind === "linked"
-        ? `#${row.spool.id} ↔ ${row.tdfp.shortCode}`
-        : row.kind === "add"
-          ? `#${row.spool.id}`
-          : row.kind === "unlinked"
-            ? `#${row.link.spoolease} ↔ ${row.link.tdfp}`
-            : "";
-    failures.push(labelled("Failed", `${what}: ${outcome.error}`));
+  const { applied, setAside } = await applyPlan(api, basis, plan, (outcome) => {
+    if (!outcome.ok)
+      failures.push(labelled("Failed", `${outcomeTarget(outcome.row)}: ${outcome.error}`));
   });
-  reportSetAside(await saveLinks(linksPath(), api.account, connection.host, applied.links), io);
-  if (applied.outcomes.some((outcome) => outcome.ok || outcome.created)) await forgetSpools();
+  reportSetAside(setAside, io);
 
   const calls = applied.calls;
   const done = plan.changes - failures.length;
@@ -411,10 +649,13 @@ export async function spoolSyncCommand(argv: string[], io: SyncIo): Promise<numb
       return 2;
     }
     io.stderr(`bambu-hando: error: ${errorMessage(err)}\n`);
-    const keyOrQuota =
+    // Setup: a choice that doesn't fit, another run or a newer link file in the way, the 3DFP key or quota.
+    const setupError =
       err instanceof SyncPlanError ||
+      err instanceof SyncLockedError ||
+      err instanceof NewerLinkBookError ||
       err instanceof QuotaError ||
       (err instanceof FilamentProfilesError && (err.status === 401 || err.status === 402));
-    return keyOrQuota ? 2 : 1;
+    return setupError ? 2 : 1;
   }
 }

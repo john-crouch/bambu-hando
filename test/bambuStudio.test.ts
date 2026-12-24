@@ -263,6 +263,34 @@ describe("writeMany", () => {
       expect(JSON.parse(await readFile(existing, "utf-8")).filament_id).toBe("PABC1234");
     });
 
+    it("keeps them all without a Generic template for the material: nothing to build", async () => {
+      const pvb = { ...profileAt(0), material: "PVB" };
+      await writeFile(missing, tuned, "utf-8");
+
+      const outcomes = await writeMany([pvb], target([X1C_04, X1C_06]));
+
+      expect(outcomes[0]).toEqual({
+        paths: [existing, missing],
+        kept: [existing, missing],
+        error: "",
+      });
+      expect(await readFile(existing, "utf-8")).toBe(tuned);
+      expect(await readFile(missing, "utf-8")).toBe(tuned);
+    });
+
+    it("writes nothing when one to write has no Generic template, keeping the kept one", async () => {
+      const pvb = { ...profileAt(0), material: "PVB" };
+
+      const outcomes = await writeMany([pvb], target([X1C_04, X1C_06]));
+
+      expect(outcomes[0]).toMatchObject({
+        kept: [existing],
+        error: `no Generic PVB preset in BambuStudio for ${X1C_06}`,
+      });
+      expect(await readFile(existing, "utf-8")).toBe(tuned);
+      await expect(readFile(missing, "utf-8")).rejects.toThrow("ENOENT");
+    });
+
     it("reports them as kept in dry-run without writing", async () => {
       const outcomes = await writeMany([profileAt(0)], target([X1C_04, X1C_06]), { dryRun: true });
 

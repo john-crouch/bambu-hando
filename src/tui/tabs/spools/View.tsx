@@ -15,6 +15,8 @@ import {
   List,
   labelColumn,
   listPosition,
+  type Page,
+  PageBar,
   Panel,
   panelInner,
   type Segment,
@@ -45,6 +47,8 @@ import {
   visibleRows,
 } from "./model.js";
 import { spoolListRows, summarySegments } from "./rows.js";
+import { SyncView } from "./SyncView.js";
+import { PAGE_BAR, questionsLeft } from "./sync.js";
 
 /** Lines of the list panel's inside above the rows: the summary and the filter. */
 export const LIST_HEAD = 2;
@@ -332,9 +336,36 @@ function EmptyState({ ctx, width, height }: { ctx: Ctx; width: number; height: n
   );
 }
 
+/** The tab's pages: the console's spools, and the 3DFP sync with the questions it has left. */
+function pages(model: SpoolsModel): Page[] {
+  const left = model.sync.state === "ready" ? questionsLeft(model.sync) : 0;
+  return [
+    { id: "console", title: "Console", state: model.page === "console" ? "current" : "todo" },
+    {
+      id: "sync",
+      title: "3DFP sync",
+      state: model.page === "sync" ? "current" : "todo",
+      ...(left ? { badge: left } : {}),
+    },
+  ];
+}
+
 export function SpoolsView({ model, ctx }: { model: SpoolsModel; ctx: Ctx }) {
+  return (
+    <Box flexDirection="column" width={ctx.bodyColumns} flexShrink={0}>
+      <PageBar pages={pages(model)} width={ctx.bodyColumns} />
+      {model.page === "sync" ? (
+        <SyncView model={model} ctx={ctx} />
+      ) : (
+        <ConsoleView model={model} ctx={ctx} />
+      )}
+    </Box>
+  );
+}
+
+function ConsoleView({ model, ctx }: { model: SpoolsModel; ctx: Ctx }) {
   const width = ctx.bodyColumns;
-  const height = ctx.bodyRows;
+  const height = ctx.bodyRows - PAGE_BAR;
   const screen = spoolsScreen(ctx);
   let body: ReactNode;
   if (screen.kind !== "list") {

@@ -1,15 +1,22 @@
 // ABOUTME: Tests for importing your 3DFilamentProfiles spools from the Add tab: the source, its list and states, ticking,
 // ABOUTME: the review (records catalog first, calls counted) and the run, its commands run against the stand-in servers.
 
-import { mkdtemp, readdir, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { connectFilamentProfiles } from "../src/filamentProfilesConnect.js";
 import { configDir } from "../src/paths.js";
-import { linksPath, saveLinks } from "../src/spoolLinks.js";
+import {
+  linksPath,
+  loadLinks,
+  NO_FINGERPRINT,
+  type SpoolLink,
+  saveLinks,
+} from "../src/spoolLinks.js";
+import { syncLockPath } from "../src/syncLock.js";
 import { press } from "../src/tui/core/keys.js";
 import type { AppMsg, Ctx } from "../src/tui/core/types.js";
 import type { FormValues } from "../src/tui/core/values.js";
@@ -104,7 +111,14 @@ function openTdfp(d: Driver<AddModel>): Driver<AddModel> {
 async function linkOne(): Promise<void> {
   const api = await connectFilamentProfiles();
   await saveLinks(linksPath(), api.account, "127.0.0.1", [
-    { spoolease: "9", tdfp: "linked1", agreed: null, tag: null, linkedAt: "2026-11-01T00:00:00Z" },
+    {
+      spoolease: "9",
+      tdfp: "linked1",
+      agreed: null,
+      tag: null,
+      linkedAt: "2026-11-01T00:00:00Z",
+      fingerprint: NO_FINGERPRINT,
+    },
   ]);
 }
 
@@ -182,6 +196,19 @@ describe("the 3DFP source", () => {
     expect(tdfp.requests).toHaveLength(0);
     d.key(key("s"));
     expect(d.of("app/switchTab").at(-1)).toMatchObject({ tab: "settings", focus: "spoolease.key" });
+  });
+
+  it("a link file from a newer bambu-hando fails the list, saying so, and is left as it is", async () => {
+    const newer = JSON.stringify({ version: 3, books: [] });
+    await mkdir(dirname(linksPath()), { recursive: true });
+    await writeFile(linksPath(), newer, "utf-8");
+    const d = openTdfp(driver(context()));
+    await d.settle();
+    expect(d.model.tdfp.list).toMatchObject({
+      state: "failed",
+      error: expect.stringMatching(/was made by a newer bambu-hando \(version 3\)/),
+    });
+    expect(await readFile(linksPath(), "utf-8")).toBe(newer);
   });
 
   it("lists the spools not linked yet, once: opening it again reads nothing", async () => {
@@ -276,8 +303,10 @@ describe("importing", () => {
     expect(spoolease.spools).toHaveLength(1);
     expect(tdfp.spools[0]?.external_id).toBe("spoolease:1");
     const file = join(configDir(process.platform, home, {}), "3dfp-links.json");
-    const links = JSON.parse(await readFile(file, "utf-8")).books[0].links;
-    expect(links.map((l: { tdfp: string }) => l.tdfp)).toEqual(["linked1", "izDGMo7fU"]);
+    const book = JSON.parse(await readFile(file, "utf-8")).books[0];
+    expect(book.links.map((l: { tdfp: string }) => l.tdfp)).toEqual(["linked1", "izDGMo7fU"]);
+    expect(book.links[1].fingerprint).toMatchObject({ slicerFilament: "Pf06dde9" });
+    expect(book.filaments).toMatchObject([{ code: "Pf06dde9", how: "imported" }]);
 
     const [finished] = d.of("app/runFinished");
     expect(finished?.summary).toMatchObject({ ok: true });
@@ -315,6 +344,94 @@ describe("importing", () => {
     expect(d.of("app/toast")).toMatchObject([{ tone: "failed" }]);
     // Not imported: it stays on the list, ticked, for another try.
     expect(d.model.tdfp.list.rows.map((r) => r.spool.shortCode)).toContain("izDGMo7fU");
+  });
+
+  it("a checks again under the lock: a spool a sync linked since the review isn't imported twice", async () => {
+    await linkOne();
+    const d = openTdfp(driver(context()));
+    await d.settle();
+    await d.key(key("space"), key("right")).settle();
+    // A CLI sync linked the reviewed spool to SpoolEase spool #5 after the review was read.
+    const api = await connectFilamentProfiles();
+    const { links } = await loadLinks(linksPath(), api.account, "127.0.0.1");
+    const synced = { ...links[0], spoolease: "5", tdfp: "izDGMo7fU" } as SpoolLink;
+    await saveLinks(linksPath(), api.account, "127.0.0.1", [...links, synced]);
+    await d.key(key("a")).settle();
+    expect(spoolease.spools).toHaveLength(0);
+    await expect(readdir(baseFilamentDir(home))).rejects.toThrow();
+    expect(d.model.tdfp.run?.outcomes).toMatchObject([
+      {
+        code: "izDGMo7fU",
+        spoolId: null,
+        error: "Changed since the review: already linked to SpoolEase spool #5",
+      },
+    ]);
+    const [finished] = d.of("app/runFinished");
+    expect(finished?.summary).toMatchObject({ ok: false, exitCode: 1 });
+    expect((await loadLinks(linksPath(), api.account, "127.0.0.1")).links).toEqual([
+      ...links,
+      synced,
+    ]);
+  });
+
+  it("a says so when the re-check finds the link file unreadable", async () => {
+    const d = openTdfp(driver(context()));
+    await d.settle();
+    await d.key(key("space"), key("right")).settle();
+    await mkdir(dirname(linksPath()), { recursive: true });
+    await writeFile(linksPath(), "{not json", "utf-8");
+    await d.key(key("a")).settle();
+    expect(d.model.tdfp.run?.warnings).toContainEqual(
+      expect.stringMatching(/^The spool link file .* can't be read/),
+    );
+  });
+
+  it("a checks again under the lock: a spool whose filament SpoolEase got since isn't imported", async () => {
+    const d = openTdfp(driver(context()));
+    await d.settle();
+    await d.key(key("space"), key("right")).settle();
+    spoolease.spools = [
+      { id: "3", material_type: "PETG", brand: "SUNLU", slicer_filament: "Pf06dde9" },
+    ];
+    await d.key(key("a")).settle();
+    expect(spoolease.spools).toHaveLength(1);
+    expect(d.model.tdfp.run?.outcomes).toMatchObject([
+      {
+        code: "izDGMo7fU",
+        spoolId: null,
+        error: expect.stringMatching(
+          /^Changed since the review: SpoolEase spool #3 is already this filament/,
+        ),
+      },
+    ]);
+  });
+
+  it("a while a sync holds the lock imports nothing and asks exit 2; the lock is left to its holder", async () => {
+    const d = openTdfp(driver(context()));
+    await d.settle();
+    await d.key(key("space"), key("right")).settle();
+    await mkdir(dirname(syncLockPath()), { recursive: true });
+    // The parent process is alive: it stands for another run holding the lock.
+    await writeFile(syncLockPath(), `${process.ppid}\n`, "utf-8");
+    await d.key(key("a")).settle();
+    expect(d.model.tdfp.run).toMatchObject({
+      state: "failed",
+      error: expect.stringMatching(/^another bambu-hando sync or import is running/),
+    });
+    const [finished] = d.of("app/runFinished");
+    expect(finished?.summary).toMatchObject({ ok: false, exitCode: 2 });
+    expect(spoolease.spools).toHaveLength(0);
+    await expect(readdir(baseFilamentDir(home))).rejects.toThrow();
+    expect(await readFile(syncLockPath(), "utf-8")).toBe(`${process.ppid}\n`);
+  });
+
+  it("a releases the lock once the import is done", async () => {
+    const d = openTdfp(driver(context()));
+    await d.settle();
+    await d.key(key("space"), key("right")).settle();
+    await d.key(key("a")).settle();
+    expect(d.model.tdfp.run?.state).toBe("done");
+    await expect(readFile(syncLockPath(), "utf-8")).rejects.toThrow(/ENOENT/);
   });
 
   it("a with nothing importable says so and runs nothing", async () => {

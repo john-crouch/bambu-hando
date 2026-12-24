@@ -125,7 +125,13 @@ export function WeightsView({ model, ctx }: { model: AddModel; ctx: Ctx }) {
           />
         ) : (
           <Box paddingLeft={1}>
-            <Busy message="Reading spool weights from SpoolEase…" />
+            <Busy
+              message={
+                model.preset && !model.preset.profile
+                  ? "Reading the BambuStudio preset…"
+                  : "Reading spool weights from SpoolEase…"
+              }
+            />
           </Box>
         )}
       </Panel>

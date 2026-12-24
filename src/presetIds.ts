@@ -6,7 +6,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { writeAtomic } from "./atomicWrite.js";
 import { errorMessage } from "./errors.js";
 import { derivedFilamentId } from "./sources.js";
-import type { UserPreset } from "./syncCheck.js";
+import { presetText, type UserPreset } from "./syncCheck.js";
 
 export interface IdFix {
   path: string;
@@ -34,8 +34,10 @@ export function idFixes(presets: UserPreset[]): IdFix[] {
     }));
 }
 
+/** No ID as the check reads one (presetIdentity), so every preset it lists without an ID is fixed. */
 function hasNoId(value: unknown): boolean {
-  return value === undefined || value === null || value === "" || value === "null";
+  const id = presetText(value);
+  return id === "" || id === "null";
 }
 
 // BambuStudio's cloud sync (Preset.cpp, PresetCollection) keeps a local preset whose .info updated_time is newer

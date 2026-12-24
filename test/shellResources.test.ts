@@ -185,4 +185,12 @@ describe("default loaders", () => {
 
     expect(check?.sections.some((s) => s.items.some((i) => i.includes("#7")))).toBe(true);
   });
+
+  it("gives the check the printers the installed BambuStudio lists", async () => {
+    const check = await DEFAULT_LOADERS.check(consoleValues());
+
+    expect(check?.knownPrinters).toEqual(
+      expect.arrayContaining(["Bambu Lab X1 Carbon 0.4 nozzle", "Bambu Lab X1 Carbon 0.6 nozzle"]),
+    );
+  });
 });

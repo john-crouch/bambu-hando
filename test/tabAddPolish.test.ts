@@ -361,8 +361,21 @@ describe("done", () => {
     await d.settle();
     d.key(press("a"));
     await d.settle();
-    expect(keysOf(d)).toEqual(["l", "s", "n"]);
+    expect(keysOf(d)).toEqual(["l", "s", "p", "n"]);
     d.key(press("s"));
     expect(d.of("app/switchTab")).toEqual([{ type: "app/switchTab", tab: "spools", focus: "1" }]);
+  });
+
+  it("pushes the new spools to 3DFP now: the sync page plans them alone (A5)", async () => {
+    const d = tick(start(), "punkfil");
+    d.key(press("right"));
+    await d.settle();
+    d.key(press("a"));
+    await d.settle();
+    expect(hints(d.model, d.context).find((h) => h.keys === "p")?.label).toBe("push to 3DFP now");
+    d.key(press("p"));
+    expect(d.of("app/switchTab")).toEqual([
+      { type: "app/switchTab", tab: "spools", focus: "3dfp:1" },
+    ]);
   });
 });

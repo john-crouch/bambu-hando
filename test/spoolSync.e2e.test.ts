@@ -151,6 +151,33 @@ describe("bambu-hando 3dfp sync (binary)", () => {
     expect(writes()).toEqual([]);
   });
 
+  /** The binary run without a terminal, with `extra` arguments. */
+  const run = (...extra: string[]) =>
+    new Promise<{ code: number; stdout: string }>((resolve) => {
+      assertNoLoginKeyring([...args().slice(1), ...extra], env);
+      execFile(process.execPath, [...args(), ...extra], { env }, (err, stdout) =>
+        resolve({ code: err ? Number(err.code) : 0, stdout }),
+      );
+    });
+
+  it("never adds back a spool deleted on 3DFP, and remembers the answer to keep it local", async () => {
+    expect((await run("--yes")).code).toBe(0);
+    tdfp.spools = [];
+    const asked = await run("--yes", "--refresh");
+    expect(asked.code).toBe(0);
+    expect(asked.stdout).toContain(
+      "Choose    #1 Sunlu PETG 2.0 Vivid Yellow: its 3DFP spool was deleted, with 564 g left here",
+    );
+    const local = await run("--yes", "--local", "1");
+    expect(local.code).toBe(0);
+    expect(local.stdout).toContain(
+      "Local     #1 Sunlu PETG 2.0 Vivid Yellow: kept off 3DFP, as answered",
+    );
+    const again = await run("--yes");
+    expect(again.stdout).not.toContain("Choose");
+    expect(writes().filter((r) => r.method === "POST")).toEqual([]);
+  });
+
   it("writes nothing when there's no terminal to ask on", async () => {
     const result = await new Promise<{ code: number; stdout: string }>((resolve) => {
       assertNoLoginKeyring(args().slice(1), env);

@@ -13,9 +13,14 @@ import type { FilamentProfilesConnection } from "../src/filamentProfilesConnect.
 import { connectFilamentProfiles } from "../src/filamentProfilesConnect.js";
 import { configDir } from "../src/paths.js";
 import type { SpoolEaseConnection, SpoolRecord } from "../src/spoolease.js";
-import { linksPath, saveLinks } from "../src/spoolLinks.js";
+import {
+  type FilamentLink,
+  linksPath,
+  NO_FINGERPRINT,
+  saveBook,
+  saveLinks,
+} from "../src/spoolLinks.js";
 import { KeyCheckError } from "../src/sync.js";
-import type { AppliedImport } from "../src/tdfpImport.js";
 import {
   importSettingsText,
   prepareFromApi,
@@ -84,7 +89,14 @@ describe("tdfpImportSession", () => {
       https: false,
     };
     await saveLinks(linksPath(), api.account, target.host, [
-      { spoolease: "9", tdfp: "linked1", agreed: null, tag: null, linkedAt: NOW.toISOString() },
+      {
+        spoolease: "9",
+        tdfp: "linked1",
+        agreed: null,
+        tag: null,
+        linkedAt: NOW.toISOString(),
+        fingerprint: NO_FINGERPRINT,
+      },
     ]);
   });
 
@@ -235,17 +247,42 @@ describe("tdfpImportSession", () => {
 
   it("saves the new links beside the ones saved meanwhile, and forgets the cached spool list", async () => {
     const basis = await readImportBasis(api, target);
+    const filamentLink = (code: string, filamentId: number, how: FilamentLink["how"]) => ({
+      code,
+      filamentId,
+      how,
+      at: NOW.toISOString(),
+    });
+    // A code already linked keeps its filament; a new one is added.
+    await saveBook(linksPath(), api.account, target.host, {
+      filaments: [filamentLink("Pacme01", 7, "linked")],
+    });
     // Another sync linked a spool after the basis was read.
     await saveLinks(linksPath(), api.account, target.host, [
       ...basis.links,
-      { spoolease: "10", tdfp: "other", agreed: null, tag: null, linkedAt: NOW.toISOString() },
+      {
+        spoolease: "10",
+        tdfp: "other",
+        agreed: null,
+        tag: null,
+        linkedAt: NOW.toISOString(),
+        fingerprint: NO_FINGERPRINT,
+      },
     ]);
     const applied = {
       links: [
-        { spoolease: "11", tdfp: "acme1", agreed: null, tag: null, linkedAt: NOW.toISOString() },
+        {
+          spoolease: "11",
+          tdfp: "acme1",
+          agreed: null,
+          tag: null,
+          linkedAt: NOW.toISOString(),
+          fingerprint: NO_FINGERPRINT,
+        },
       ],
+      filaments: [filamentLink("Pacme01", 99, "imported"), filamentLink("Pnew001", 5, "imported")],
       calls: 1,
-    } as unknown as AppliedImport;
+    };
     expect(await saveImportLinks(api, target.host, applied)).toBeNull();
     const file = join(configDir(process.platform, home, {}), "3dfp-links.json");
     const saved = JSON.parse(await readFile(file, "utf-8"));
@@ -253,6 +290,10 @@ describe("tdfpImportSession", () => {
       "linked1",
       "other",
       "acme1",
+    ]);
+    expect(saved.books[0].filaments).toEqual([
+      filamentLink("Pacme01", 7, "linked"),
+      filamentLink("Pnew001", 5, "imported"),
     ]);
     const cache = JSON.parse(await readFile(spoolsCachePath(), "utf-8"));
     expect(cache.stale).toBe(true);

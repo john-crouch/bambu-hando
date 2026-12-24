@@ -162,13 +162,17 @@ function updateText(listed: string, becomes: string): string {
   return "SpoolEase lists it with another material; the run changes that";
 }
 
-/** What the plan's words mean where it matters: each edit and update, and counts of kept presets and existing spools. */
+/**
+ * What the plan's words mean where it matters: each edit and update, and counts of kept presets and existing spools.
+ * fromPreset: a spool from a preset, whose run never replaces a preset, so the kept note doesn't point at Settings.
+ */
 export function planNotes(
   profiles: FilamentProfile[],
   plans: ProfilePlan[],
   overwrite: boolean,
   edits: ReadonlyMap<string, Edits>,
   changes: ReadonlyMap<string, EditChange[]> = new Map(),
+  fromPreset = false,
 ): Note[] {
   const notes: Note[] = [];
   plans.forEach((plan, index) => {
@@ -188,7 +192,7 @@ export function planNotes(
   const kept = overwrite ? 0 : plans.reduce((sum, plan) => sum + plan.existingPresets, 0);
   if (kept > 0)
     notes.push({
-      text: `= kept: ${plural(kept, "preset")} ${kept === 1 ? "is" : "are"} there already and ${kept === 1 ? "stays as it is" : "stay as they are"}; Overwrite presets in Settings replaces ${kept === 1 ? "it" : "them"}`,
+      text: `= kept: ${plural(kept, "preset")} ${kept === 1 ? "is" : "are"} there already and ${kept === 1 ? "stays as it is" : "stay as they are"}; ${fromPreset ? `a spool from a preset never replaces ${kept === 1 ? "it" : "them"}` : `Overwrite presets in Settings replaces ${kept === 1 ? "it" : "them"}`}`,
       tone: "muted",
     });
   const spooled = plans.filter((plan) => plan.spool === "exists").length;

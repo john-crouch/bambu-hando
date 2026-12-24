@@ -19,7 +19,14 @@ import {
 } from "./presetSettings.js";
 import { derivedFilamentId } from "./sources.js";
 import { SpoolEaseClient, type SpoolEaseConnection, type SpoolRecord } from "./spoolease.js";
-import { externalIdFor, externalIdIsOurs, type SpoolLink } from "./spoolLinks.js";
+import {
+  externalIdFor,
+  externalIdIsOurs,
+  type FilamentLink,
+  knownFilament,
+  recordFilamentLinks,
+  type SpoolLink,
+} from "./spoolLinks.js";
 import { runSync, type SyncEvent, type SyncOutcome } from "./sync.js";
 
 /** spool_properties keys that aren't calibration: what every spool has. */
@@ -120,6 +127,25 @@ export interface ImportInput {
   calibration: (shortCode: string) => Promise<PresetSettings>;
 }
 
+const linkedReason = (spooleaseId: string): string =>
+  `already linked to SpoolEase spool #${spooleaseId}`;
+
+/**
+ * A SpoolEase spool of this filament that no link claims is likely this very spool, named apart: the reason it's
+ * refused, else null.
+ */
+function twinReason(
+  code: string,
+  filamentId: string,
+  spoolease: SpoolRecord[],
+  claimed: ReadonlySet<string>,
+): string | null {
+  const twin = spoolease.find((se) => se.slicerFilament === filamentId && !claimed.has(se.id));
+  return twin
+    ? `SpoolEase spool #${twin.id} is already this filament (${filamentId}): link it with \`bambu-hando 3dfp sync --link ${twin.id}=${code}\``
+    : null;
+}
+
 /** What each code becomes, or why it isn't brought in. Reads each filament's record once. */
 export async function prepareImport(input: ImportInput): Promise<PreparedImport> {
   const byCode = new Map(input.tdfp.map((spool) => [spool.shortCode, spool]));
@@ -137,7 +163,7 @@ export async function prepareImport(input: ImportInput): Promise<PreparedImport>
     }
     const linked = linkedTo.get(code);
     if (linked) {
-      refused.push({ code, reason: `already linked to SpoolEase spool #${linked}` });
+      refused.push({ code, reason: linkedReason(linked) });
       continue;
     }
     if (squash(spool.brand) === "bambulab") {
@@ -154,16 +180,10 @@ export async function prepareImport(input: ImportInput): Promise<PreparedImport>
       records.set(spool.filamentId, record);
     }
     const uncalibrated = importProfile(spool, await record, {});
-    // A SpoolEase spool of this filament that no link claims is likely this very spool, named apart. Checked
-    // before the calibration read, so a spool refused here costs no call (the filament ID is the name's).
-    const twin = input.spoolease.find(
-      (se) => se.slicerFilament === uncalibrated.filamentId && !claimed.has(se.id),
-    );
+    // Checked before the calibration read, so a spool refused here costs no call (the filament ID is the name's).
+    const twin = twinReason(code, uncalibrated.filamentId, input.spoolease, claimed);
     if (twin) {
-      refused.push({
-        code,
-        reason: `SpoolEase spool #${twin.id} is already this filament (${uncalibrated.filamentId}): link it with \`bambu-hando 3dfp sync --link ${twin.id}=${code}\``,
-      });
+      refused.push({ code, reason: twin });
       continue;
     }
     const calibrated = hasCalibration(spool);
@@ -190,6 +210,47 @@ export async function prepareImport(input: ImportInput): Promise<PreparedImport>
   return { items, refused };
 }
 
+/** An item a re-check took out of an import, and why. */
+export interface DroppedItem {
+  item: ImportItem;
+  reason: string;
+}
+
+/**
+ * An import prepared earlier, checked again against the links and SpoolEase spools as they are now (another run may
+ * have linked a spool, or made one of its filament, since): what prepareImport would refuse is dropped.
+ */
+export function recheckImport(
+  prepared: PreparedImport,
+  links: SpoolLink[],
+  spoolease: SpoolRecord[],
+): { prepared: PreparedImport; dropped: DroppedItem[] } {
+  const linkedTo = new Map(links.map((link) => [link.tdfp, link.spoolease]));
+  const claimed = new Set(links.map((link) => link.spoolease));
+  const items: ImportItem[] = [];
+  const dropped: DroppedItem[] = [];
+  for (const item of prepared.items) {
+    const code = item.spool.shortCode;
+    const linked = linkedTo.get(code);
+    const reason = linked
+      ? linkedReason(linked)
+      : twinReason(code, item.profile.filamentId, spoolease, claimed);
+    if (reason) dropped.push({ item, reason });
+    else items.push(item);
+  }
+  if (dropped.length === 0) return { prepared, dropped };
+  return {
+    prepared: {
+      items,
+      refused: [
+        ...prepared.refused,
+        ...dropped.map(({ item, reason }) => ({ code: item.spool.shortCode, reason })),
+      ],
+    },
+    dropped,
+  };
+}
+
 export interface ImportOutcome {
   code: string;
   item: ImportItem;
@@ -204,6 +265,8 @@ export interface AppliedImport {
   outcomes: ImportOutcome[];
   /** New links to add to the link book. */
   links: SpoolLink[];
+  /** The 3DFP filament each imported custom filament (CSV code) is, one per code. */
+  filaments: FilamentLink[];
   sync: SyncOutcome;
   /** 3DFP calls applying it took (the external_id updates). */
   calls: number;
@@ -271,7 +334,26 @@ export async function applyImport(
     agreed: null,
     tag: null,
     linkedAt: deps.now.toISOString(),
+    // SpoolEase's added_time and label weight aren't read back and it hasn't weighed the spool: the next sync fills
+    // them in.
+    fingerprint: {
+      slicerFilament: outcome.item.profile.filamentId,
+      addedTime: null,
+      filamentId: knownFilament(outcome.item.spool.filamentId),
+      spooleaseGrams: null,
+      tdfpGrams: outcome.item.spool.remainingGrams,
+      labelGrams: null,
+    },
   }));
+  const filaments = recordFilamentLinks(
+    [],
+    made.map((outcome) => ({
+      code: outcome.item.profile.filamentId,
+      filamentId: outcome.item.spool.filamentId,
+      how: "imported",
+      at: deps.now.toISOString(),
+    })),
+  );
 
   // An ID another app keeps is never written over; one that wasn't read (an older cached list) is left to the sync.
   const writable = made.filter((outcome) => {
@@ -306,5 +388,5 @@ export async function applyImport(
         outcome.warning = `its SpoolEase ID wasn't written to 3DFP: ${errorMessage(err)}`;
     }
   }
-  return { outcomes, links, sync, calls };
+  return { outcomes, links, filaments, sync, calls };
 }

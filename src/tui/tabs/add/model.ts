@@ -19,6 +19,7 @@ import {
   importSourceOf,
   type Level,
   levelRows,
+  presetKey,
   type Sources,
   searchRows,
   selectedEntries,
@@ -59,7 +60,7 @@ export interface WeightsModel {
   signature: string;
   /** The ticked profiles as read, before any weight is applied, with where each comes from. */
   profiles: FilamentProfile[];
-  origins: ("db" | "import")[];
+  origins: Entry["origin"][];
   groups: WeightGroup[];
   /** The brands that need a choice: SpoolEase's lists have none or several rows for them. */
   prompts: WeightGroup[];
@@ -156,6 +157,38 @@ export interface AddModel {
   peek: PeekModel;
   /** Importing your 3DFilamentProfiles spools: the list, its ticks, review and run (tdfp.ts). */
   tdfp: TdfpModel;
+  /**
+   * Check's "Create spool from this preset": Weights, Review and Run take this preset's profile alone (profile null
+   * while the file is read), leaving Find's ticks as they are. Dropped back on Find and when its run is done.
+   */
+  preset: PresetLane | null;
+}
+
+export interface PresetLane {
+  /** The preset's file. */
+  path: string;
+  profile: FilamentProfile | null;
+  /** Every printer the filament has a kept preset for (filament/base/): the lane's run is for these alone. */
+  printers: string[];
+}
+
+/**
+ * The preset edits a run, plan or peek takes: none for a preset's lane, which keeps every preset and writes none
+ * (e is off there), so Find's edits for the same filament stay Find's and the lane never ends them.
+ */
+export function laneEdits(model: AddModel): ReadonlyMap<string, Edits> {
+  return model.preset ? new Map() : model.planEdits;
+}
+
+/**
+ * The settings a run, plan, preset build or weights read uses. In a preset's lane: that preset's own printers and
+ * never overwrite, whatever Settings says, so the run keeps every preset as it is and writes none: only SpoolEase's
+ * row and the spool. Otherwise the session's settings.
+ */
+export function laneValues(model: AddModel, values: FormValues): FormValues {
+  const { preset } = model;
+  if (!preset) return values;
+  return { ...values, printerPreset: preset.printers.join(", "), overwritePresets: false };
 }
 
 export function emptyWeights(): WeightsModel {
@@ -261,6 +294,11 @@ export function findRow(model: AddModel, ctx: Ctx): FindRow | undefined {
 }
 
 export function ticked(model: AddModel, ctx: Ctx): Entry[] {
+  const { preset } = model;
+  if (preset)
+    return preset.profile
+      ? [{ key: presetKey(preset.path), profile: preset.profile, origin: "preset" }]
+      : [];
   return selectedEntries(sourcesOf(model, ctx), model.selected);
 }
 
@@ -314,6 +352,7 @@ export function init(ctx: Ctx, start: StartOptions): Step<AddModel> {
     focus: null,
     peek: emptyPeek(),
     tdfp: emptyTdfp(),
+    preset: null,
   };
   // SpoolmanDB is a download: fetched now only when the app opens on Add, else on Add's first visit.
   const [requested, cmds] = landsOnAdd(ctx.values, start)

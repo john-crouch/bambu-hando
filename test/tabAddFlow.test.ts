@@ -285,7 +285,7 @@ describe("run and done", () => {
         .map((p) => [p.title, p.state])
         .at(-1),
     ).toEqual(["Done", "current"]);
-    expect(hints(d.model, d.context).map((h) => h.keys)).toEqual(["l", "s", "n"]);
+    expect(hints(d.model, d.context).map((h) => h.keys)).toEqual(["l", "s", "p", "n"]);
 
     d.key(press("l"));
     await d.settle();

@@ -646,7 +646,17 @@ describe("hints and commands", () => {
   const keysOf = (model: SpoolsModel, ctx: Ctx = CTX) => hints(model, ctx).map((h) => h.keys);
 
   it("lists the list's keys, labels counting the ticks", () => {
-    expect(keysOf(keys(start(), ["down"]))).toEqual(["↑↓", "space", "/", "s", "l", "+", "b", "r"]);
+    expect(keysOf(keys(start(), ["down"]))).toEqual([
+      "↑↓",
+      "space",
+      "/",
+      "s",
+      "l",
+      "+",
+      "b",
+      "r",
+      "→",
+    ]);
     const narrow = { ...CTX, bodyColumns: 80 };
     expect(keysOf(start(narrow), narrow)).toEqual([
       "↑↓",
@@ -657,6 +667,7 @@ describe("hints and commands", () => {
       "l",
       "b",
       "r",
+      "→",
     ]);
     expect(hints(start(narrow), narrow)[1]).toEqual({
       keys: "enter",
@@ -681,9 +692,9 @@ describe("hints and commands", () => {
     const unset = makeCtx({ values: { skipSpoolease: true } });
     expect(keysOf(start(unset), unset)).toEqual(["enter"]);
     const empty = makeCtx({ resources: { console: consoleOf([]) } });
-    expect(keysOf(start(empty), empty)).toEqual(["enter", "r"]);
+    expect(keysOf(start(empty), empty)).toEqual(["enter", "r", "→"]);
     const failed = makeCtx({ resources: { console: { state: "failed", error: "down" } } });
-    expect(keysOf(start(failed), failed)).toEqual(["r", "enter"]);
+    expect(keysOf(start(failed), failed)).toEqual(["r", "enter", "→"]);
     expect(hints(start(failed), failed)[1]?.label).toBe("open Settings");
     expect(keysOf(keys(start(), ["down", "+"]))).toEqual(["↑↓", "1-8", "enter", "esc"]);
     expect(hints(keys(start(), ["down", "+", "up"]), CTX)[2]?.label).toBe("add 2 spools");
@@ -711,9 +722,10 @@ describe("hints and commands", () => {
       "Labels for the highlighted spool",
       "More spools like this one",
       "Sort spools",
+      "Sync with 3DFilamentProfiles",
     ]);
     // Each names its shortcut, which the palette shows beside it.
-    expect(list.map((c) => c.keys)).toEqual(["b", "l", "+", "s"]);
+    expect(list.map((c) => c.keys)).toEqual(["b", "l", "+", "s", "→"]);
     const scan = list.find((c) => c.title === "Scan a barcode");
     expect(scan?.msg).toEqual({
       type: "tab",

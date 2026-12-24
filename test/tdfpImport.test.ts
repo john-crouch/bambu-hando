@@ -14,7 +14,14 @@ import {
   type TdfpSpool,
 } from "../src/filamentProfiles.js";
 import type { SpoolEaseConnection, SpoolRecord } from "../src/spoolease.js";
-import { applyImport, hasCalibration, importProfile, prepareImport } from "../src/tdfpImport.js";
+import { NO_FINGERPRINT } from "../src/spoolLinks.js";
+import {
+  applyImport,
+  hasCalibration,
+  importProfile,
+  prepareImport,
+  recheckImport,
+} from "../src/tdfpImport.js";
 import { baseFilamentDir, installBambuStudio, X1C_04, X1C_06 } from "./bambuStudioSetup.js";
 import {
   type FilamentProfilesServer,
@@ -223,7 +230,14 @@ describe("prepareImport", () => {
         tdSpool({ shortCode: "BAMBU", brand: "Bambu Lab" }),
       ],
       links: [
-        { spoolease: "9", tdfp: "LINKED", agreed: null, tag: null, linkedAt: NOW.toISOString() },
+        {
+          spoolease: "9",
+          tdfp: "LINKED",
+          agreed: null,
+          tag: null,
+          linkedAt: NOW.toISOString(),
+          fingerprint: NO_FINGERPRINT,
+        },
       ],
       spoolease: [seSpool()],
     });
@@ -294,6 +308,54 @@ describe("prepareImport", () => {
       ["TWIN", 250],
     ]);
     expect(prepared.refused).toEqual([]);
+  });
+
+  describe("recheckImport", () => {
+    const linkOf = (spoolease: string, tdfp: string) => ({
+      spoolease,
+      tdfp,
+      agreed: null,
+      tag: null,
+      linkedAt: NOW.toISOString(),
+      fingerprint: NO_FINGERPRINT,
+    });
+    const reviewed = () =>
+      prepareImport({
+        ...base,
+        codes: ["izDGMo7fU", "OTHER"],
+        tdfp: [tdSpool(), tdSpool({ shortCode: "OTHER", filamentId: 7, color: "Blue" })],
+        links: [],
+        spoolease: [],
+      });
+
+    it("keeps what nothing changed", async () => {
+      const prepared = await reviewed();
+      expect(recheckImport(prepared, [], [])).toEqual({ prepared, dropped: [] });
+    });
+
+    it("drops a spool linked since the review, keeping the rest", async () => {
+      const prepared = await reviewed();
+      const rechecked = recheckImport(prepared, [linkOf("5", "izDGMo7fU")], []);
+      expect(rechecked.prepared.items.map((item) => item.spool.shortCode)).toEqual(["OTHER"]);
+      expect(rechecked.dropped).toEqual([
+        { item: prepared.items[0], reason: "already linked to SpoolEase spool #5" },
+      ]);
+      expect(rechecked.prepared.refused).toEqual([
+        { code: "izDGMo7fU", reason: "already linked to SpoolEase spool #5" },
+      ]);
+    });
+
+    it("drops a spool whose filament got an unlinked SpoolEase spool since; a linked one doesn't count", async () => {
+      const prepared = await reviewed();
+      expect(recheckImport(prepared, [linkOf("3", "ELSEWHERE")], [seSpool()]).dropped).toEqual([]);
+      const rechecked = recheckImport(prepared, [], [seSpool()]);
+      expect(rechecked.dropped.map((d) => [d.item.spool.shortCode, d.reason])).toEqual([
+        [
+          "izDGMo7fU",
+          "SpoolEase spool #3 is already this filament (Pf06dde9): link it with `bambu-hando 3dfp sync --link 3=izDGMo7fU`",
+        ],
+      ]);
+    });
   });
 });
 
@@ -378,9 +440,36 @@ describe("applyImport", () => {
       ["izDGMo7fU", "1", null],
       ["TWIN", "2", null],
     ]);
+    // SpoolEase hasn't weighed them, and its added_time isn't read back: the next sync fills both.
+    const imported = {
+      slicerFilament: "Pf06dde9",
+      addedTime: null,
+      filamentId: 10512,
+      spooleaseGrams: null,
+      tdfpGrams: 740,
+      labelGrams: null,
+    };
     expect(result.links).toEqual([
-      { spoolease: "1", tdfp: "izDGMo7fU", agreed: null, tag: null, linkedAt: NOW.toISOString() },
-      { spoolease: "2", tdfp: "TWIN", agreed: null, tag: null, linkedAt: NOW.toISOString() },
+      {
+        spoolease: "1",
+        tdfp: "izDGMo7fU",
+        agreed: null,
+        tag: null,
+        linkedAt: NOW.toISOString(),
+        fingerprint: imported,
+      },
+      {
+        spoolease: "2",
+        tdfp: "TWIN",
+        agreed: null,
+        tag: null,
+        linkedAt: NOW.toISOString(),
+        fingerprint: imported,
+      },
+    ]);
+    // One custom filament for both spools: one filament link.
+    expect(result.filaments).toEqual([
+      { code: "Pf06dde9", filamentId: 10512, how: "imported", at: NOW.toISOString() },
     ]);
     // Both IDs in one bulk update.
     expect(tdfp.requests.filter((r) => r.method === "PATCH").map((r) => r.body)).toEqual([
@@ -390,6 +479,20 @@ describe("applyImport", () => {
       ],
     ]);
     expect(result.calls).toBe(1);
+  });
+
+  it("records no filament for a spool whose filament_id is missing (read as 0)", async () => {
+    const first = tdfp.spools[0];
+    if (first) first.filament_id = 0;
+    const plan = await prepared(["izDGMo7fU"]);
+    const result = await applyImport(plan, {
+      sync: { presetFolder: "default", printers: [X1C_04], dryRun: false },
+      connection,
+      tdfp: api,
+      now: NOW,
+    });
+    expect(result.links).toMatchObject([{ tdfp: "izDGMo7fU", fingerprint: { filamentId: null } }]);
+    expect(result.filaments).toEqual([]);
   });
 
   it("links without writing over an external ID another app keeps", async () => {
@@ -426,6 +529,7 @@ describe("applyImport", () => {
       error: expect.stringMatching(/no spool ID/),
     });
     expect(result.links).toEqual([]);
+    expect(result.filaments).toEqual([]);
     expect(tdfp.requests.filter((r) => r.method === "PATCH")).toEqual([]);
   });
 
@@ -443,6 +547,7 @@ describe("applyImport", () => {
     expect(tdfp.requests).toHaveLength(before);
     expect(result.outcomes).toMatchObject([{ code: "izDGMo7fU", spoolId: null, error: null }]);
     expect(result.links).toEqual([]);
+    expect(result.filaments).toEqual([]);
   });
 
   it("adds no spool when the CSV row couldn't be written, since spools need it", async () => {
@@ -457,5 +562,6 @@ describe("applyImport", () => {
     expect(se.spools).toHaveLength(0);
     expect(result.outcomes[0]?.error).toMatch(/custom filament/i);
     expect(result.links).toEqual([]);
+    expect(result.filaments).toEqual([]);
   });
 });

@@ -100,6 +100,15 @@ highlighted one), `+` more spools like this one (count dialog, then confirm), `b
 barcode → count; new → choose the filament, learned), `s` sort, `/` filter, `r` reload. Without a console:
 an empty state that sends you to Settings.
 
+Pages: **Console · 3DFP sync** (←/→; the badge counts questions left). The sync page reads SpoolEase and
+3DFilamentProfiles when opened (or on `r`) and lists the plan: questions first, then changes, then the
+rest, with the highlighted row's detail (both sides, the evidence, the answer). `enter` answers a question
+in a dialog (link a candidate, pair any way, another filament, add with a note, keep off 3DFP, used up,
+restore, keep, replace, forget; an empty suggestion offers one online search); answering plans again
+without a call. `m` edits the location map (SpoolEase assigned location → 3DFP location). `a` confirms
+with the changes, the calls and the quota, then applies after reading both sides again; a plan that
+changed meanwhile is shown, not applied.
+
 ### Add (landing without a console, or when started with --brand/--material/--match/--source)
 Pages: **Find → Weights → Review → Done**, in a page bar (Weights only when spools are created and a
 brand has several empty-spool weights). Find drills SpoolmanDB brand → material → color with `enter`/`esc`;
@@ -109,7 +118,8 @@ color list. An imported file or URL source is a root entry beside SpoolmanDB, an
 3DFilamentProfiles spools** (without an import, Find opens on SpoolmanDB's brands, the sources one `esc`
 up). Review names every target (preset folder, printers, console) and shows per row what happens; `e`
 edits a row's preset before it's written; `a` runs. The run streams statuses into the same table with a progress bar; Done summarizes and
-offers labels for the new spools.
+offers labels for the new spools (`l`), shows them in Spools (`s`), or pushes them to 3DFP now (`p`: the
+sync page planning those spools alone).
 
 The 3DFP source (`tabs/add/tdfp.ts`, `tdfpCmds.ts`, `TdfpView.tsx`, on `tdfpImportSession.ts`, which `3dfp import`
 uses too) lists the account's spools not linked to this console yet, with swatch, name and grams left; refused ones
@@ -136,6 +146,32 @@ when it changes), `a` again writes.
 The sync check as pages (Presets · Custom filaments · Spools), each with a count of problems, rows with
 what's wrong and how to fix it. `f` gives filament IDs to presets without one (review, then `a`). `r`
 checks again.
+
+**Create spool from this preset.** A BambuStudio preset isn't a spool you own, so nothing makes one on its own.
+"BambuStudio presets without a spool" (a note) lists presets SpoolEase has a custom filament row for but no
+spool uses, one item per filament ID with its printers; presets SpoolEase has no row for stay in "BambuStudio
+presets SpoolEase doesn't know" only, so no preset is listed twice. `enter` on an item of the first (`s` on one
+of the second, where `enter` still finds the filament in Add; the palette too) sends Add `preset:<file>`: Add
+reads the preset back into its profile (`presetProfile.ts`: name without " @<printer>", filament ID, vendor,
+material, color (else the color name's), nozzle range, density, diameter, print settings; no spool weights)
+and opens Weights on it alone, as a lane of its own: Review and Run take only the preset, and Find's ticks,
+weight choices and other edits stay for the next run. `esc` back to Find drops the lane. The lane runs for the
+preset's own printers (every printer that filament ID has a kept preset for under `filament/base/`), never
+Settings' printers, and never overwrites, whatever Settings says (`laneValues`): every preset is kept as it is,
+none is written, and only the custom filament row (its range the kept preset's) and one spool are. The lane's
+printers are never remembered as the next run's. Without a console to put the spool on (SpoolEase skipped, or
+no host or key) the action goes back to Find saying so; with "Create spools" off, Review shows the custom
+filament alone and says so.
+
+The action isn't offered on a preset Add would refuse: one whose files are all outside `filament/base/` (a run
+would write a second preset of the same name there), one whose `filament/base/` files are all for printers the
+installed BambuStudio doesn't list (the run would stop on them before the spool), or one whose name has a comma
+(SpoolEase's list splits rows on every comma); the item says which, under the list. Of a filament's
+`filament/base/` files, the action takes one for a printer BambuStudio lists (any, when its bundle can't be
+read), and the lane leaves the others' unknown printers out. Presets that inherit a system preset aren't listed by the check at all (they share its filament
+ID). Add still refuses, saying why on Find, a preset without a filament ID, material or nozzle range, one
+that inherits a system preset, or one whose name has a control character (it goes into SpoolEase's list as it
+is).
 
 ### Settings
 Pages: BambuStudio (preset folder, printers, overwrite) · SpoolEase (host, port, key, HTTPS, skip, create

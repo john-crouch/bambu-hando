@@ -297,7 +297,16 @@ export async function writeMany(
     const kept: string[] = [];
     let error = "";
     try {
-      const presets = target.printers.map((printer) => {
+      // Kept presets first: they need no template, so a material without a Generic preset is no error while
+      // nothing has to be built.
+      const toWrite: { printer: string; path: string }[] = [];
+      for (const [i, printer] of target.printers.entries()) {
+        const path = paths[i] ?? "";
+        if (!overwrite && (await exists(path))) kept.push(path);
+        else toWrite.push({ printer, path });
+      }
+      // Every preset to write is built before any is written: a missing template writes none of them.
+      const built = toWrite.map(({ printer, path }) => {
         const template = target.system.template(profile.material, printer);
         if (!template)
           throw new Error(`no Generic ${profile.material} preset in BambuStudio for ${printer}`);
@@ -306,17 +315,11 @@ export async function writeMany(
           profile.sourceIds,
           target.system.printerModel(printer),
         );
-        return buildPreset(profile, printer, template, target.system.version, maker);
+        const preset = buildPreset(profile, printer, template, target.system.version, maker);
+        return { path, preset: adjust ? adjust(profile, printer, preset) : preset };
       });
-      for (const [i, preset] of presets.entries()) {
-        const path = paths[i] ?? "";
-        const printer = target.printers[i] ?? "";
-        if (!overwrite && (await exists(path))) kept.push(path);
-        else {
-          const adjusted = adjust ? adjust(profile, printer, preset) : preset;
-          if (!dryRun) await writeAtomic(path, presetJson(adjusted));
-        }
-      }
+      if (!dryRun)
+        for (const { path, preset } of built) await writeAtomic(path, presetJson(preset));
     } catch (err) {
       error = errorMessage(err);
     }

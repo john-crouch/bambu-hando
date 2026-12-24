@@ -37,6 +37,13 @@ import {
   type Dialog as SpoolsDialogState,
   type SpoolsModel,
 } from "./model.js";
+import {
+  type AnswerDialog,
+  type LocationsDialog,
+  locationChoices,
+  OTHER_LOCATION,
+} from "./sync.js";
+import { locationRows } from "./syncLocations.js";
 
 /** "1000 g on a 189 g spool", leaving out what the spool doesn't know. */
 export function weightSummary(labelWeight: number | null, coreWeight: number | null): string {
@@ -339,6 +346,172 @@ function ChooseBody({
   );
 }
 
+/** A sync question's answers (the one given marked), what the highlighted one does, or its note's field. */
+function AnswerBody({
+  dialog,
+  width,
+  listHeight,
+}: {
+  dialog: AnswerDialog;
+  width: number;
+  listHeight: number;
+}) {
+  if (dialog.searching) return <Busy message="Searching 3DFilamentProfiles…" />;
+  if (dialog.note)
+    return (
+      <>
+        <Prose text={dialog.note.label} width={width} color={COLORS.accent} />
+        {blank(width)}
+        <Box flexDirection="row">
+          <Line segments={[{ text: "Note  ", color: COLORS.muted }]} width={6} />
+          <TextField
+            value={dialog.note.text.value}
+            cursor={dialog.note.text.cursor}
+            focused
+            placeholder="optional, e.g. the nearest 3DFP has"
+            width={width - 6}
+          />
+        </Box>
+        {blank(width)}
+        <Prose text="Kept in the new 3DFP spool's notes." width={width} />
+      </>
+    );
+  const current = dialog.current ? JSON.stringify({ ...dialog.current, note: "" }) : null;
+  const rows: ListRow[] = dialog.options.map((option, index) => ({
+    key: String(index),
+    ticked:
+      option.action.kind === "answer" &&
+      JSON.stringify({ ...option.action.answer, note: "" }) === current,
+    cells: [{ text: option.label, grow: true }],
+  }));
+  const detail = dialog.options[dialog.cursor]?.detail ?? "";
+  return (
+    <>
+      <List
+        rows={rows}
+        cursor={dialog.cursor}
+        height={Math.max(1, Math.min(rows.length, listHeight))}
+        width={width}
+        marker="radio"
+      />
+      {blank(width)}
+      <Prose text={detail} width={width} />
+    </>
+  );
+}
+
+/** The location map: each SpoolEase location and what it stands for on 3DFP, then the choices for one. */
+function LocationsBody({
+  dialog,
+  model,
+  width,
+  listHeight,
+}: {
+  dialog: LocationsDialog;
+  model: SpoolsModel;
+  width: number;
+  listHeight: number;
+}) {
+  const basis = model.sync.basis;
+  if (!basis) return null;
+  if (dialog.saving) return <Busy message="Saving the location map…" />;
+  const error = dialog.error ? (
+    <Prose text={`✗ ${dialog.error}`} width={width} color={COLORS.failed} />
+  ) : null;
+  const choosing = dialog.choosing;
+  if (choosing?.other)
+    return (
+      <>
+        <Box flexDirection="row">
+          <Line segments={[{ text: "3DFP  ", color: COLORS.muted }]} width={6} />
+          <TextField
+            value={choosing.other.value}
+            cursor={choosing.other.cursor}
+            focused
+            placeholder="the location's name on 3DFP"
+            width={width - 6}
+          />
+        </Box>
+        {blank(width)}
+        <Prose
+          text={`Spools that belong on ${choosing.from} pair with 3DFP spools there.`}
+          width={width}
+        />
+        {error}
+      </>
+    );
+  if (choosing) {
+    const row = locationRows(basis).find((r) => r.spoolease === choosing.from);
+    const rows: ListRow[] = locationChoices(model.sync).map((choice, index) => ({
+      key: String(index),
+      ticked:
+        choice === null ? row?.how !== "mapped" : row?.how === "mapped" && row.tdfp === choice,
+      cells: [
+        {
+          text:
+            choice === null
+              ? `Same name: ${choosing.from}`
+              : choice === OTHER_LOCATION
+                ? "Other…"
+                : choice,
+          grow: true,
+        },
+      ],
+    }));
+    return (
+      <>
+        <List
+          rows={rows}
+          cursor={choosing.cursor}
+          height={Math.max(1, Math.min(rows.length, listHeight))}
+          width={width}
+          marker="radio"
+        />
+        {blank(width)}
+        <Prose text="The list is the 3DFP locations your spools are at." width={width} />
+        {error}
+      </>
+    );
+  }
+  const rows: ListRow[] = locationRows(basis).map((row) => ({
+    key: row.spoolease,
+    cells: [
+      { text: row.spoolease, grow: true },
+      {
+        text:
+          row.tdfp === null
+            ? "unmapped"
+            : `→ ${row.tdfp}${row.how === "same name" ? " (same name)" : ""}`,
+        width: Math.min(28, Math.floor(width / 2)),
+        ...(row.tdfp === null ? { dim: true } : {}),
+      },
+    ],
+  }));
+  return (
+    <>
+      {rows.length ? (
+        <List
+          rows={rows}
+          cursor={dialog.cursor}
+          height={Math.max(1, Math.min(rows.length, listHeight))}
+          width={width}
+        />
+      ) : (
+        <Prose
+          text="No SpoolEase spool has an assigned location: give them one on the console, then r reads again."
+          width={width}
+        />
+      )}
+      {blank(width)}
+      <Prose
+        text="Spools pair by where they belong: a SpoolEase location stands for the 3DFP one of the same name, unless mapped here."
+        width={width}
+      />
+      {error}
+    </>
+  );
+}
+
 function title(dialog: SpoolsDialogState): string {
   switch (dialog.kind) {
     case "count":
@@ -350,6 +523,10 @@ function title(dialog: SpoolsDialogState): string {
       return `Barcode ${dialog.barcode}`;
     case "choose":
       return `Which filament is ${dialog.barcode}?`;
+    case "answer":
+      return dialog.title;
+    case "locations":
+      return dialog.choosing ? `${dialog.choosing.from} on 3DFP` : "Locations";
   }
 }
 
@@ -393,6 +570,21 @@ export function SpoolsDialog({
           listHeight={dialogRows(ctx.bodyRows) - DIALOG_CHROME - prose}
         />
       );
+      break;
+    }
+    case "answer": {
+      // Under the list: a blank and the highlighted answer's detail (two lines when wrapped).
+      const below = 3;
+      const room = dialogRows(ctx.bodyRows) - DIALOG_CHROME - below;
+      if (dialog.options.length > room && !dialog.note)
+        note = listPosition(dialog.cursor, dialog.options.length);
+      body = <AnswerBody dialog={dialog} width={inner} listHeight={room} />;
+      break;
+    }
+    case "locations": {
+      // Under the list: a blank, two lines of prose and an error.
+      const room = dialogRows(ctx.bodyRows) - DIALOG_CHROME - 4;
+      body = <LocationsBody dialog={dialog} model={model} width={inner} listHeight={room} />;
       break;
     }
   }

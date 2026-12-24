@@ -57,6 +57,8 @@ export interface SpoolRecord {
   addedTime: number | null;
   /** Where the spool is now, else where it belongs. */
   location: string;
+  /** Where it belongs alone (SpoolEase's assigned location); undefined when not read. */
+  assignedLocation?: string;
 }
 
 /** A row of SpoolEase's custom-filaments CSV: code,name,nozzle_temp_low,nozzle_temp_high,material. */
@@ -98,6 +100,7 @@ function spoolRecord(fields: string[]): SpoolRecord {
     slicerFilament: at(SPOOL_COLUMNS.slicerFilament),
     addedTime: optionalInt(at(SPOOL_COLUMNS.addedTime)),
     location: at(SPOOL_COLUMNS.actualLocation) || at(SPOOL_COLUMNS.assignedLocation),
+    assignedLocation: at(SPOOL_COLUMNS.assignedLocation),
   };
 }
 

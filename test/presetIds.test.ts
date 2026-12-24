@@ -33,7 +33,7 @@ describe("fixPresetIds", () => {
   });
 
   // As BambuStudio writes them: 4-space indent, a newline at the end, keys in its order.
-  async function preset(file: string, filamentId: string | undefined): Promise<string> {
+  async function preset(file: string, filamentId: unknown): Promise<string> {
     const path = join(dir, file);
     const json = {
       zeta: ["1"],
@@ -68,6 +68,22 @@ describe("fixPresetIds", () => {
     expect(await readFile(join(dir, "Rock @X1.info"), "utf-8")).toBe(
       "sync_info = \nuser_id = 1234\nsetting_id = PFUS0000\nbase_id = \nupdated_time = 1800000000\n",
     );
+  });
+
+  it("fixes every ID the check reads as none: blank, or a list holding none", async () => {
+    for (const [file, id] of [
+      ["Blank @X1.json", "  "],
+      ["Listed @X1.json", ["null"]],
+      ["Empty @X1.json", [""]],
+    ] as const) {
+      const path = await preset(file, id);
+      const [result] = await fixPresetIds(
+        [{ path, name: "Rock", printer: "X1", id: "P1234567" }],
+        NOW,
+      );
+      expect(result).toMatchObject({ ok: true, detail: "" });
+      expect(JSON.parse(await readFile(path, "utf-8")).filament_id).toBe("P1234567");
+    }
   });
 
   it("adds a missing filament_id, and needs no .info", async () => {

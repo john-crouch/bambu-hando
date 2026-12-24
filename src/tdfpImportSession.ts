@@ -10,13 +10,22 @@ import { forgetSpools, mySpools } from "./filamentProfilesCache.js";
 import type { FilamentProfilesConnection } from "./filamentProfilesConnect.js";
 import { type PresetSettings, settingsFromSpoolProfile } from "./presetSettings.js";
 import { SpoolEaseClient, type SpoolEaseConnection, type SpoolRecord } from "./spoolease.js";
-import { linksPath, loadLinks, type SpoolLink, saveLinks } from "./spoolLinks.js";
+import {
+  linksPath,
+  loadBook,
+  loadLinks,
+  recordFilamentLinks,
+  type SpoolLink,
+  saveBook,
+} from "./spoolLinks.js";
 import { checkKey } from "./sync.js";
 import {
   type AppliedImport,
+  type DroppedItem,
   type ImportItem,
   type PreparedImport,
   prepareImport,
+  recheckImport,
 } from "./tdfpImport.js";
 
 /** What an import starts from: the account's 3DFP spools, the links kept for this console, and its spools. */
@@ -160,19 +169,41 @@ export async function prepareFromApi(
 }
 
 /**
- * Adds the import's links to the book as it is now (another run may have saved links since it was read), and
- * forgets the cached spool list once 3DFP was written to. Returns where an unreadable link file was set aside.
+ * An import prepared earlier (the TUI's review), checked again against the links and the console's spools as they
+ * are now: run under the sync lock, just before applying, since another run may have linked or made spools since.
+ */
+export async function recheckPrepared(
+  api: FilamentProfilesConnection,
+  target: SpoolEaseConnection,
+  prepared: PreparedImport,
+): Promise<{ prepared: PreparedImport; dropped: DroppedItem[]; warning: string | null }> {
+  const client = new SpoolEaseClient(target);
+  // A wrong key reads as an empty list, which would hide a spool made since.
+  await checkKey(client);
+  const spoolease = await client.listSpools();
+  // An unreadable link file reads as no links, so nothing linked since can be seen: the warning says so.
+  const { links, warning } = await loadLinks(linksPath(), api.account, target.host);
+  return { ...recheckImport(prepared, links, spoolease), warning };
+}
+
+/**
+ * Adds the import's links and filament links to the book as it is now (another run may have saved links since it
+ * was read), and forgets the cached spool list once 3DFP was written to. Returns where an unreadable link file was
+ * set aside.
  */
 export async function saveImportLinks(
   api: FilamentProfilesConnection,
   host: string,
-  applied: Pick<AppliedImport, "links" | "calls">,
+  applied: Pick<AppliedImport, "links" | "filaments" | "calls">,
 ): Promise<string | null> {
-  const { links } = await loadLinks(linksPath(), api.account, host);
+  const { book } = await loadBook(linksPath(), api.account, host);
   const codes = new Set(applied.links.map((link) => link.tdfp));
   const ids = new Set(applied.links.map((link) => link.spoolease));
-  const kept = links.filter((link) => !codes.has(link.tdfp) && !ids.has(link.spoolease));
-  const setAside = await saveLinks(linksPath(), api.account, host, [...kept, ...applied.links]);
+  const kept = book.links.filter((link) => !codes.has(link.tdfp) && !ids.has(link.spoolease));
+  const setAside = await saveBook(linksPath(), api.account, host, {
+    links: [...kept, ...applied.links],
+    filaments: recordFilamentLinks(book.filaments, applied.filaments),
+  });
   if (applied.calls > 0) await forgetSpools();
   return setAside;
 }

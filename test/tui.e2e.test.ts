@@ -2,7 +2,7 @@
 // ABOUTME: Covers the alternate screen, landing tab, tab cycling, help, the palette, quitting, exit codes, resizing and a 3DFP import.
 
 import { execFile } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -12,7 +12,12 @@ import { fileURLToPath } from "node:url";
 import xterm from "@xterm/headless";
 import { type IPty, spawn } from "node-pty";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { installBambuStudio } from "./bambuStudioSetup.js";
+import { SystemProfiles } from "../src/bambuProfiles.js";
+import { buildPreset, presetJson } from "../src/bambuStudio.js";
+import { FilamentCatalog } from "../src/filamentCatalog.js";
+import { accountId } from "../src/filamentProfilesCache.js";
+import { saveBook } from "../src/spoolLinks.js";
+import { bambuConfigDir, baseFilamentDir, installBambuStudio, X1C_04 } from "./bambuStudioSetup.js";
 import {
   serverFilament,
   serverSpool,
@@ -22,11 +27,13 @@ import {
 import { assertNoLoginKeyring } from "./keyringGuard.js";
 import { SOURCE_FIXTURE } from "./parity.js";
 import {
+  SPOOLS_CATALOG,
   type SpoolEaseServer,
   startSpoolEaseServer,
   TEST_SECURITY_KEY,
 } from "./spooleaseServer.js";
 import { type SpoolmanDbServer, startSpoolmanDbServer } from "./spoolmanDbServer.js";
+import { filament } from "./syncFixtures.js";
 
 const BIN = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
 const ENTER = "\r";
@@ -367,7 +374,8 @@ describe("full-screen TUI in a real terminal", { timeout: 30_000 }, () => {
     );
     const top = lines.findIndex((line) => line.includes("╭ Help · Spools"));
     const bottom = lines.findIndex((line, index) => index > top && line.includes("╰"));
-    const left = lines[top]?.indexOf("╭") ?? -1;
+    // The dialog's own corner: its top row can be a panel's top border too.
+    const left = lines[top]?.indexOf("╭ Help") ?? -1;
     const right = lines[top]?.indexOf("╮", left) ?? -1;
     expect([top > 1, bottom > top, left > 1, right > left]).toEqual([true, true, true, true]);
     // A blank cell each side of every row of it, and blank rows above and below it.
@@ -453,6 +461,153 @@ describe("full-screen TUI in a real terminal", { timeout: 30_000 }, () => {
     } finally {
       await tdfp.close();
     }
+  });
+
+  it("syncs with 3DFP from Spools: answers a variant question, confirms, applies", async () => {
+    const tdfp = await startFilamentProfilesServer();
+    try {
+      // B5: #1 (PNEW) is linked to ABC123 and its code to filament 101; #2 is the same name under an older code.
+      tdfp.filaments = [serverFilament()];
+      tdfp.spools = [
+        serverSpool({
+          remaining_grams: 564,
+          external_id: "spoolease:1",
+          bambu_tag_id: "04A1B2C3D4E5F6",
+        }),
+      ];
+      const sunlu = {
+        material_type: "PETG",
+        color_name: "Vivid Yellow",
+        color_code: "FFD700FF",
+        brand: "Sunlu",
+        weight_advertised: "1000",
+        weight_core: "189",
+        weight_current: "753",
+      };
+      server.spools = [
+        { id: "1", tag_id: "04A1B2C3D4E5F6", slicer_filament: "PNEW", ...sunlu },
+        { id: "2", tag_id: "", slicer_filament: "POLD", ...sunlu },
+      ];
+      const at = "2026-11-01T10:00:00.000Z";
+      await saveBook(
+        join(home, ".config", "bambu-hando", "3dfp-links.json"),
+        accountId(TEST_API_KEY),
+        "127.0.0.1",
+        {
+          links: [
+            {
+              spoolease: "1",
+              tdfp: "ABC123",
+              agreed: { spoolease: 564, tdfp: 564 },
+              tag: "04A1B2C3D4E5F6",
+              linkedAt: at,
+              fingerprint: {
+                slicerFilament: "PNEW",
+                addedTime: null,
+                filamentId: 101,
+                spooleaseGrams: 564,
+                tdfpGrams: 564,
+                labelGrams: 1000,
+              },
+            },
+          ],
+          filaments: [{ code: "PNEW", filamentId: 101, how: "linked", at }],
+        },
+      );
+      // The local catalog knows filament 101, so #2's name is seen to fit the filament PNEW is.
+      await mkdir(join(home, ".local", "share", "bambu-hando"), { recursive: true });
+      const catalog = FilamentCatalog.open(
+        join(home, ".local", "share", "bambu-hando", "3dfp-catalog.sqlite"),
+      );
+      catalog.saveSummaries([filament()], new Date());
+      catalog.close();
+      terminal = new Terminal(consoleFlags(), {
+        HOME: home,
+        SPOOLMANDB_URL: spoolmanDb.url,
+        SPOOLEASE_SECURITY_KEY: TEST_SECURITY_KEY,
+        FILAMENTPROFILES_API_URL: tdfp.url,
+        FILAMENTPROFILES_API_KEY: TEST_API_KEY,
+      });
+      const t = terminal;
+      await t.waitFor("✓ SpoolEase 127.0.0.1");
+      await t.pressEach(RIGHT);
+      await t.waitForOnScreen("1 to answer");
+      // Questions come first: the variant is the highlighted row.
+      await t.pressEach(ENTER);
+      await t.waitForOnScreen("The same filament");
+      await t.pressEach(ENTER);
+      await t.waitForOnScreen("1 change");
+      await t.pressEach("a");
+      await t.waitForOnScreen("Sync with 3DFilamentProfiles");
+      await t.pressEach("a");
+      await t.waitForOnScreen("✓ done");
+      expect(tdfp.spools).toHaveLength(2);
+      expect(tdfp.spools[1]).toMatchObject({ filament_id: 101, external_id: "spoolease:2" });
+      await t.pressEach("q");
+
+      expect(await t.exited).toBe(0);
+      expect(t.text).toContain("3DFP sync: 1 change applied");
+      expect(t.text).not.toContain(TEST_API_KEY);
+      expect(t.text).not.toContain(TEST_SECURITY_KEY);
+    } finally {
+      await tdfp.close();
+    }
+  });
+
+  it("creates a spool from a preset no spool uses: Check, Weights, Review, Run", async () => {
+    // A preset made by Create filament, its custom filament row on the console, and no spool of it.
+    const system = await SystemProfiles.load(bambuConfigDir(home));
+    const template = system.template("PETG", X1C_04);
+    if (!template) throw new Error("no Generic PETG template");
+    const preset = buildPreset(
+      {
+        name: "Polymaker PETG Galaxy Teal",
+        brand: "Polymaker",
+        material: "PETG",
+        colorName: "Galaxy Teal",
+        colorRgba: "1ABC9CFF",
+        nozzleTempMin: 230,
+        nozzleTempMax: 250,
+        density: 1.27,
+        diameter: 1.75,
+        slicerFilamentCode: "PT000001",
+        filamentId: "PT000001",
+        labelWeight: 0,
+        coreWeight: 0,
+      },
+      X1C_04,
+      template,
+      system.version,
+    );
+    await mkdir(baseFilamentDir(home), { recursive: true });
+    const file = join(baseFilamentDir(home), `${String(preset.name)}.json`);
+    await writeFile(file, presetJson(preset));
+    const before = await readFile(file);
+    server.customFilaments = "PT000001,Polymaker PETG Galaxy Teal,230,250,PETG";
+    server.spoolsCatalog = SPOOLS_CATALOG;
+
+    const t = start(consoleFlags());
+    await t.waitFor("✓ SpoolEase 127.0.0.1");
+    // Check opens on the first section with something in it: this preset, without a spool.
+    await t.pressEach(TAB, TAB, TAB);
+    await t.waitForOnScreen("Presets without a spool");
+    await t.pressEach(ENTER);
+    await t.waitForOnScreen("enter create a spool");
+    await t.pressEach(ENTER);
+    // Polymaker has several empty spools in SpoolEase's catalog: Weights asks which.
+    await t.waitForOnScreen("A spool from a BambuStudio preset");
+    await t.waitForOnScreen("As listed in the BambuStudio preset");
+    await t.pressEach(ENTER);
+    await t.waitForOnScreen("a apply");
+    await t.pressEach("a");
+    await t.waitForScreen(() => server.spools.length === 1, "the new spool");
+    await t.waitForOnScreen("Find's ticks are kept");
+    await t.pressEach("q");
+
+    expect(await t.exited).toBe(0);
+    expect(server.spools[0]).toMatchObject({ slicer_filament: "PT000001" });
+    expect(await readFile(file)).toEqual(before);
+    expect(t.text).toContain("from the BambuStudio preset");
   });
 
   it("follows a resize: the frame refits the terminal", async () => {
