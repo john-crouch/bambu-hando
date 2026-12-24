@@ -352,6 +352,41 @@ describe("manufacturer presets in a sync", () => {
     ]);
   });
 
+  it("puts the plan's edits over the manufacturer's preset, and keeps both on a re-run", async () => {
+    const profile = asaProfile();
+    const target = { presetFolder: "default", printers: [X1C_04] };
+    const edits = new Map([
+      [profile.filamentId, new Map([["nozzle_temperature_range_high", { every: "255" }]])],
+    ]);
+    const path = presetPath(profile, "default", X1C_04);
+    const run = async (presetEdits?: typeof edits) => {
+      await runSync({
+        ...target,
+        profiles: [profile],
+        dryRun: false,
+        spoolease: connection(),
+        createSpools: false,
+        ...(presetEdits ? { presetEdits } : {}),
+      });
+      const row = server.customFilaments
+        ?.split("\n")
+        .find((line) => line.startsWith(profile.filamentId));
+      return { preset: await readFile(path, "utf-8"), range: row?.split(",").slice(2, 4) };
+    };
+
+    const [plan] = await previewPlan([profile], target, null, false, { edits });
+    expect(plan?.nozzleRange).toEqual({ low: 230, high: 255 });
+    const first = await run(edits);
+    expect(JSON.parse(first.preset)).toMatchObject({
+      fan_min_speed: ["5"],
+      filament_flow_ratio: ["0.97"],
+      nozzle_temperature_range_low: ["230"],
+      nozzle_temperature_range_high: ["255"],
+    });
+    expect(first.range).toEqual(["230", "255"]);
+    expect(await run()).toEqual(first);
+  });
+
   it("previews the manufacturer's range", async () => {
     const [plan] = await previewPlan(
       [asaProfile()],
