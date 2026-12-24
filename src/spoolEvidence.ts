@@ -31,7 +31,11 @@ export interface Pairing {
   by: Evidence | "rest" | "any" | null;
 }
 
-const squash = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]/g, "");
+/** A location's name as compared: letters and digits of any script, lowercase; a name without any, as it is. */
+export function squashLocation(name: string): string {
+  const text = name.normalize("NFC").trim().toLowerCase();
+  return text.replace(/[^\p{L}\p{M}\p{N}]/gu, "") || text;
+}
 
 /** A 3DFP spool's tag: as read, else as its entry has it; undefined while unknown. */
 export function tdfpTag(tdfp: TdfpSpool, facts: PairingFacts): string | null | undefined {
@@ -51,7 +55,7 @@ function uidMatches(spool: SpoolRecord, tdfp: TdfpSpool): boolean {
 }
 
 /** Both tags known and different: never the same physical spool. */
-function tagsDiffer(spool: SpoolRecord, tdfp: TdfpSpool, facts: PairingFacts): boolean {
+export function tagsDiffer(spool: SpoolRecord, tdfp: TdfpSpool, facts: PairingFacts): boolean {
   const tag = tdfpTag(tdfp, facts);
   return Boolean(spool.tagId && tag && !sameTag(spool.tagId, tag) && !uidMatches(spool, tdfp));
 }
@@ -60,8 +64,10 @@ function tagsDiffer(spool: SpoolRecord, tdfp: TdfpSpool, facts: PairingFacts): b
 function assignedAs(spool: SpoolRecord, facts: PairingFacts): string | null {
   const assigned = spool.assignedLocation?.trim();
   if (!assigned) return null;
-  const mapped = facts.locations.find((m) => squash(m.spoolease) === squash(assigned));
-  return squash(mapped?.tdfp ?? assigned) || null;
+  const mapped = facts.locations.find(
+    (m) => squashLocation(m.spoolease) === squashLocation(assigned),
+  );
+  return squashLocation(mapped?.tdfp ?? assigned) || null;
 }
 
 const DAY_S = 86_400;
@@ -83,7 +89,7 @@ function measure(kind: Evidence, spool: SpoolRecord, tdfp: TdfpSpool, facts: Pai
     }
     case "location": {
       const at = assignedAs(spool, facts);
-      return at !== null && tdfp.location !== null && at === squash(tdfp.location);
+      return at !== null && tdfp.location !== null && at === squashLocation(tdfp.location);
     }
     case "weight": {
       const grams = remainingGrams(spool);

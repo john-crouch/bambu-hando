@@ -93,6 +93,18 @@ describe("pairing by evidence", () => {
     });
   });
 
+  it("tells locations apart by letters outside ASCII", () => {
+    const spools = [
+      se("1", 500, { assignedLocation: "Regal Ä" }),
+      se("2", 500, { assignedLocation: "Regal Ö" }),
+    ];
+    const tdfp = [td("A", 500, { location: "regal ö" }), td("B", 500, { location: "regal ä" })];
+    expect(paired(pairByEvidence(spools, everyFit(spools, tdfp), NONE))).toEqual({
+      "1": "B location",
+      "2": "A location",
+    });
+  });
+
   it("never pairs spools whose tags are known to differ, whatever else agrees", () => {
     const spools = [se("1", 505, { tagId: "04AA" }), se("2", 900)];
     const tdfp = [td("A", 500), td("B", 900)];

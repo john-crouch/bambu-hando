@@ -456,3 +456,84 @@ describe("while applying", () => {
     expect(cmds).toHaveLength(0);
   });
 });
+
+describe("another console set up while the page has answers", () => {
+  const OTHER = makeCtx({
+    values: { host: "192.0.2.77" },
+    resources: { console: consoleOf([spool({ id: "1" })]) },
+  });
+  const answered = () => {
+    const model = keys(readPage(), ["enter", "enter"]);
+    expect(model.sync.answers.size).toBe(1);
+    const basis = model.sync.basis;
+    if (!basis) throw new Error("no basis");
+    const plan = planOf(basis, choicesOf(model.sync.answers, null));
+    return msg(model, { type: "spools/syncPlanned", seq: model.sync.seq, plan })[0];
+  };
+  const fresh = { state: "reading", answers: new Map(), searched: new Set(), only: null };
+
+  it("reads that one without them, opened again or shown again", () => {
+    const back = keys(answered(), ["left"]);
+    expect(key(back, "right", OTHER)[0].sync).toMatchObject(fresh);
+    const [shown] = update(answered(), { type: "app/switchTab", tab: "spools" }, OTHER);
+    expect(shown.sync).toMatchObject(fresh);
+  });
+
+  it("never applies them there", async () => {
+    const step = key(answered(), "a", OTHER);
+    expect(step[0].sync).toMatchObject(fresh);
+  });
+});
+
+describe("after applying", () => {
+  const applied = (model: SpoolsModel) =>
+    msg(msg(model, { type: "spools/syncApply" })[0], {
+      type: "spools/syncApplied",
+      outcomes: [{ key: "spool:1", ok: true, error: "" }],
+      calls: 1,
+      quota: null,
+      warnings: [],
+    })[0];
+
+  it("reads again instead of planning from what was read before", () => {
+    const deep = { ...readPage(), sync: { ...readPage().sync, only: ["1"] } };
+    const [all, cmds] = key(applied(deep), "esc");
+    expect(all.sync).toMatchObject({ state: "reading", only: null, outcomes: null });
+    expect(cmds).toHaveLength(1);
+    const [answered] = key(keys(applied(readPage()), ["enter"]), "enter");
+    expect(answered.sync.state).toBe("reading");
+    expect(answered.sync.answers.size).toBe(1);
+  });
+
+  it("keeps the answers for spools the plan left out", () => {
+    const both = keys(readPage(), ["enter", "enter"]);
+    const question = both.sync.answers.get("spool:1");
+    if (!question) throw new Error("no answer");
+    const deep = { ...both, sync: { ...both.sync, planning: false, only: ["2"] } };
+    expect([...applied(deep).sync.answers.keys()]).toEqual(["spool:1"]);
+    const own = { ...both, sync: { ...both.sync, planning: false, only: ["1"] } };
+    expect(applied(own).sync.answers.size).toBe(0);
+    const [opened] = update(both, { type: "app/switchTab", tab: "spools", focus: "3dfp:2" }, CTX);
+    const dropped = msg(
+      opened,
+      readyMsg(opened.sync.seq, basisOf(CLOSE.spoolease, CLOSE.tdfp), undefined, { dropped: true }),
+    )[0];
+    expect([...dropped.sync.answers.keys()]).toEqual(["spool:1"]);
+  });
+});
+
+describe("an online search that failed", () => {
+  it("can be tried again", () => {
+    const searching = keys(readPage(basisOf([se("1", 500)], [])), ["enter", "enter"]);
+    const [failed] = msg(searching, {
+      type: "spools/syncSearched",
+      key: "1",
+      found: 0,
+      error: "offline",
+      quota: null,
+    });
+    const reopened = keys(failed, ["enter"]);
+    const options = reopened.dialog?.kind === "answer" ? reopened.dialog.options : [];
+    expect(options[0]?.label).toBe("Search 3DFP online");
+  });
+});

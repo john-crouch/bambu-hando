@@ -34,6 +34,7 @@ import {
   type AnswerOption,
   answerOptions,
   answerSlot,
+  answersOutside,
   choicesOf,
   isChange,
   isQuestion,
@@ -189,16 +190,26 @@ export function questionsLeft(page: SyncPage): number {
   return page.plan?.rows.filter(isQuestion).length ?? 0;
 }
 
-/** Reads both sides and plans. fresh: asked for (r), so 3DFP's changes since the cached list are read too. */
+/** Whether the page holds another console's plan and answers than the one set up now. */
+export const otherConsole = (page: SyncPage, ctx: Ctx): boolean =>
+  page.console !== "" && page.console !== consoleKey(ctx);
+
+/**
+ * Reads both sides and plans. fresh: asked for (r), so 3DFP's changes since the cached list are read too. Answers name
+ * spools by SpoolEase ID, which another console gives to other spools: they go when the console changes.
+ */
 function read(
   model: SpoolsModel,
   ctx: Ctx,
-  only = model.sync.only,
+  given?: string[] | null,
   fresh = false,
 ): Step<SpoolsModel> {
   const seq = model.sync.seq + 1;
+  const moved = otherConsole(model.sync, ctx);
+  const only = given === undefined ? (moved ? null : model.sync.only) : given;
   const sync: SyncPage = {
     ...model.sync,
+    ...(moved ? { answers: new Map(), searched: new Set() } : {}),
     state: "reading",
     console: consoleKey(ctx),
     only,
@@ -214,8 +225,12 @@ function read(
   ];
 }
 
-/** Plans again from what was read, for the answers and spools as they are now. key: the answer just given. */
-function replan(model: SpoolsModel, sync: SyncPage, key = ""): Step<SpoolsModel> {
+/**
+ * Plans again from what was read, for the answers and spools as they are now. key: the answer just given. Once a plan
+ * was applied, what was read is out of date: both sides are read again.
+ */
+function replan(model: SpoolsModel, sync: SyncPage, ctx: Ctx, key = ""): Step<SpoolsModel> {
+  if (sync.outcomes) return read(withPage(model, sync), ctx);
   if (!sync.basis) return [withPage(model, sync), []];
   const seq = sync.seq + 1;
   return [
@@ -232,14 +247,13 @@ function replan(model: SpoolsModel, sync: SyncPage, key = ""): Step<SpoolsModel>
 export function openSync(model: SpoolsModel, ctx: Ctx, only?: string[]): Step<SpoolsModel> {
   const shown: SpoolsModel = { ...model, page: "sync" };
   if (!consoleConnection(ctx.values) || model.sync.applying) return [shown, []];
-  const sameConsole = model.sync.console === consoleKey(ctx);
   if (only !== undefined)
     return read(
       { ...shown, sync: settle({ ...model.sync, cursor: 0, cursorKey: null }) },
       ctx,
       only,
     );
-  if (model.sync.state === "idle" || model.sync.state === "failed" || !sameConsole)
+  if (model.sync.state === "idle" || model.sync.state === "failed" || otherConsole(model.sync, ctx))
     return read(shown, ctx);
   return [shown, []];
 }
@@ -347,7 +361,7 @@ export function syncKey(model: SpoolsModel, key: KeyPress, ctx: Ctx): Step<Spool
     return [model, []];
   }
   if (page.state === "failed") {
-    if (letter(key) === "r") return read(model, ctx, model.sync.only, true);
+    if (letter(key) === "r") return read(model, ctx, undefined, true);
     if (key.name === "enter" && page.problem === "spoolease")
       return [
         model,
@@ -356,6 +370,8 @@ export function syncKey(model: SpoolsModel, key: KeyPress, ctx: Ctx): Step<Spool
     return [model, []];
   }
   if (page.state !== "ready") return [model, []];
+  // The console was changed in Settings: nothing here is about the one set up now.
+  if (otherConsole(page, ctx) && !page.applying) return read(model, ctx);
   const rows = syncRows(page);
   const index = syncCursor(page, rows);
   const moved = moveCursor(index, key, rows.length, syncLayout(page, ctx).rows);
@@ -363,7 +379,7 @@ export function syncKey(model: SpoolsModel, key: KeyPress, ctx: Ctx): Step<Spool
   // The plan being applied stays the one shown: nothing answers or plans again meanwhile.
   if (page.applying) return [model, []];
   if (key.name === "esc" && page.only)
-    return replan(model, settle({ ...page, only: null, cursor: 0, cursorKey: null }));
+    return replan(model, settle({ ...page, only: null, cursor: 0, cursorKey: null }), ctx);
   if (key.name === "enter") {
     const row = rows[index];
     if (!row) return [model, []];
@@ -383,7 +399,7 @@ export function syncKey(model: SpoolsModel, key: KeyPress, ctx: Ctx): Step<Spool
         [],
       ];
     case "r":
-      return read(model, ctx, page.only, true);
+      return read(model, ctx, undefined, true);
     default:
       return [model, []];
   }
@@ -393,17 +409,19 @@ function giveAnswer(
   model: SpoolsModel,
   slot: string,
   answered: Answered | null,
+  ctx: Ctx,
 ): Step<SpoolsModel> {
   const answers = new Map(model.sync.answers);
   if (answered) answers.set(slot, answered);
   else answers.delete(slot);
-  return replan({ ...model, dialog: null }, { ...model.sync, answers }, slot);
+  return replan({ ...model, dialog: null }, { ...model.sync, answers }, ctx, slot);
 }
 
 export function answerKey(
   model: SpoolsModel,
   dialog: AnswerDialog,
   key: KeyPress,
+  ctx: Ctx,
 ): Step<SpoolsModel> {
   if (dialog.searching) return [model, []];
   const question = model.sync.answers.get(dialog.slot)?.question ?? questionRow(model, dialog.slot);
@@ -415,7 +433,7 @@ export function answerKey(
         dialog.note.answer.kind === "add" ? { ...dialog.note.answer, note } : dialog.note.answer;
       const label = note ? `${dialog.note.label}, notes "${note}"` : dialog.note.label;
       return question
-        ? giveAnswer(model, dialog.slot, { question, answer, label })
+        ? giveAnswer(model, dialog.slot, { question, answer, label }, ctx)
         : [{ ...model, dialog: null }, []];
     }
     const edit = editText(dialog.note.text, key);
@@ -439,7 +457,7 @@ export function answerKey(
   if (!option) return [model, []];
   switch (option.action.kind) {
     case "undo":
-      return giveAnswer(model, dialog.slot, null);
+      return giveAnswer(model, dialog.slot, null, ctx);
     case "search":
       return [
         { ...model, dialog: { ...dialog, searching: true } },
@@ -462,7 +480,7 @@ export function answerKey(
         ];
       }
       return question
-        ? giveAnswer(model, dialog.slot, { question, answer: given, label: option.label })
+        ? giveAnswer(model, dialog.slot, { question, answer: given, label: option.label }, ctx)
         : [{ ...model, dialog: null }, []];
     }
   }
@@ -588,7 +606,7 @@ export function onSyncMsg(
         ],
         calls: msg.calls,
         quota: msg.quota,
-        answers: msg.dropped ? new Map() : page.answers,
+        answers: msg.dropped ? answersOutside(page.answers, page.only) : page.answers,
       });
       return [withPage(model, sync), []];
     }
@@ -615,11 +633,12 @@ export function onSyncMsg(
         return [withPage(model, { ...page, planning: false }), [send(toast(msg.error, "failed"))]];
       const answers = new Map(page.answers);
       answers.delete(msg.key);
-      const [next, cmds] = replan(model, { ...page, answers });
+      const [next, cmds] = replan(model, { ...page, answers }, ctx);
       return [next, [...cmds, send(toast(msg.error, "failed"))]];
     }
     case "spools/syncSearched": {
-      const searched = new Set(page.searched).add(msg.key);
+      // A search that failed can be tried again.
+      const searched = msg.error ? page.searched : new Set(page.searched).add(msg.key);
       const closed =
         model.dialog?.kind === "answer" && model.dialog.id === msg.key
           ? { ...model, dialog: null }
@@ -629,7 +648,11 @@ export function onSyncMsg(
         : msg.found
           ? toast(`${plural(msg.found, "filament")} found on 3DFP: answer #${msg.key} again`, "ok")
           : toast("No filament found on 3DFP: keep it off 3DFP, or add it there first", "warning");
-      const [next, cmds] = replan(closed, { ...page, searched, quota: msg.quota ?? page.quota });
+      const [next, cmds] = replan(
+        closed,
+        { ...page, searched, quota: msg.quota ?? page.quota },
+        ctx,
+      );
       return [next, [...cmds, send(note)]];
     }
     case "spools/syncApply":
@@ -660,8 +683,8 @@ export function onSyncMsg(
         applying: false,
         outcomes: new Map(msg.outcomes.map((outcome) => [outcome.key, outcome])),
         quota: msg.quota,
-        // Remembered in the link book now: the next read plans with them.
-        answers: new Map(),
+        // Remembered in the link book now: the next read plans with them. Those the plan left out are still to apply.
+        answers: answersOutside(page.answers, page.only),
       };
       const shown = onScreen(model, ctx);
       const note = summary.ok
@@ -682,7 +705,7 @@ export function onSyncMsg(
           ? { ...model.dialog, saving: false, choosing: null, error: "" }
           : model.dialog;
       // Where a spool belongs is evidence for pairing: the plan is made again with the map.
-      return replan({ ...model, dialog }, { ...page, basis });
+      return replan({ ...model, dialog }, { ...page, basis }, ctx);
     }
     case "spools/syncLocationsFailed": {
       const dialog =

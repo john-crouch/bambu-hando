@@ -41,6 +41,7 @@ import {
   locationsKey,
   onSyncMsg,
   openSync,
+  otherConsole,
   PAGE_BAR,
   type SyncPage,
   syncHints,
@@ -652,7 +653,7 @@ function dialogKey(model: SpoolsModel, dialog: Dialog, key: KeyPress, ctx: Ctx):
     case "count":
       return countKey(model, dialog, key, ctx);
     case "answer":
-      return answerKey(model, dialog, key);
+      return answerKey(model, dialog, key, ctx);
     case "locations":
       return locationsKey(model, dialog, key);
   }
@@ -763,7 +764,12 @@ export function update(model: SpoolsModel, msg: AppMsg | TabMsg, ctx: Ctx): Step
       // The shell only sends a paste while capturesText: it's typed text, a scanner's burst included.
       return capturesText(model) ? onKey(model, pasted(m.text), ctx) : [model, []];
     case "app/switchTab":
-      if (!m.focus || model.dialog) return [model, []];
+      if (model.dialog) return [model, []];
+      // Shown again on the sync page: read again when the console was changed meanwhile.
+      if (!m.focus)
+        return model.page === "sync" && otherConsole(model.sync, ctx)
+          ? openSync(model, ctx)
+          : [model, []];
       // "3dfp" opens the sync page; "3dfp:12,13" plans those spools alone (A5).
       if (m.focus === "3dfp" || m.focus.startsWith("3dfp:"))
         return openSync(

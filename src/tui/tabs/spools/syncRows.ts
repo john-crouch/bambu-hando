@@ -214,16 +214,19 @@ export function answerOptions(
         LOCAL("every spool of its custom filament"),
       ];
     case "variant": {
-      const same = row.filaments[0]?.id ?? row.candidates[0]?.filamentId;
+      // Each filament it could be, once; one alone is named by its CSV codes.
+      const fitting = new Map(row.filaments.map((f) => [f.id, filamentName(f)]));
+      for (const tdfp of row.candidates)
+        if (tdfp.filamentId > 0 && !fitting.has(tdfp.filamentId))
+          fitting.set(tdfp.filamentId, tdName(tdfp));
       return [
-        ...(same === undefined
-          ? []
-          : [
-              answer(`The same filament as ${row.codes.join(", ")}`, `#${same}`, {
-                kind: "same",
-                filamentId: same,
-              }),
-            ]),
+        ...[...fitting].map(([filamentId, name]) =>
+          answer(
+            `The same filament as ${fitting.size === 1 ? row.codes.join(", ") : name}`,
+            `#${filamentId}`,
+            { kind: "same", filamentId },
+          ),
+        ),
         LOCAL("every spool of its custom filament"),
         ...row.filaments.map((filament) =>
           answer(
@@ -317,6 +320,19 @@ export function choicesOf(
   }
   if (only) choices.only = new Set(only);
   return choices;
+}
+
+/** The answers about spools a plan of only some leaves out: applying or refusing that plan says nothing of them. */
+export function answersOutside(
+  answers: ReadonlyMap<string, Answered>,
+  only: readonly string[] | null,
+): Map<string, Answered> {
+  return new Map(
+    [...answers].filter(([, { question }]) => {
+      const id = spoolIdOf(question);
+      return only !== null && id !== null && !only.includes(id);
+    }),
+  );
 }
 
 /** A row as the page lists it. answered: the answer given for its spool, when there is one. */

@@ -181,3 +181,39 @@ describe("answers for a page planning some spools alone", () => {
     expect(labels(["1", "2"]).some((label) => label.includes("entered twice"))).toBe(false);
   });
 });
+
+describe("a variant of several filaments", () => {
+  const spool = sePool();
+  const same = (row: SyncRow) =>
+    answerOptions(row, { searched: false }).flatMap((option) =>
+      option.action.kind === "answer" && option.action.answer.kind === "same"
+        ? [[option.label, option.detail, option.action.answer.filamentId]]
+        : [],
+    );
+
+  it("offers each as the same filament, by its name", () => {
+    const row: SyncRow = {
+      kind: "variant",
+      spool,
+      filaments: [filament(), filament({ id: 102, materialType: "Elite" })],
+      candidates: [td("A", 500, { filamentId: 102 }), td("B", 500, { filamentId: 103 })],
+      codes: ["PA", "PB"],
+    };
+    expect(same(row)).toEqual([
+      ["The same filament as SUNLU PETG 2.0 Vivid Yellow", "#101", 101],
+      ["The same filament as SUNLU PETG Elite Vivid Yellow", "#102", 102],
+      ["The same filament as SUNLU PETG 2.0 Vivid Yellow", "#103", 103],
+    ]);
+  });
+
+  it("names the CSV codes when there's one", () => {
+    const row: SyncRow = {
+      kind: "variant",
+      spool,
+      filaments: [filament()],
+      candidates: [],
+      codes: ["PA"],
+    };
+    expect(same(row)).toEqual([["The same filament as PA", "#101", 101]]);
+  });
+});

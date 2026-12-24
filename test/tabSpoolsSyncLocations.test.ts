@@ -45,6 +45,20 @@ describe("the location map's rows", () => {
     expect(tdfpLocations(BASIS)).toEqual(["Drybox", "shelf 2"]);
   });
 
+  it("tells names apart in any script", () => {
+    const names = ["Полка", "Шкаф", "Regal Ä", "Regal Ö", "★", "☆"];
+    const basis = basisOf(
+      names.map((name, i) => se(String(i + 1), 500, { assignedLocation: name })),
+      [td("A", 500, { location: "шкаф" })],
+    );
+    const rows = locationRows(basis);
+    expect(rows.map((row) => row.spoolease).sort()).toEqual([...names].sort());
+    expect(rows.filter((row) => row.tdfp !== null)).toEqual([
+      { spoolease: "Шкаф", tdfp: "шкаф", how: "same name" },
+    ]);
+    expect(mapLocation([{ spoolease: "Полка", tdfp: "A" }], "Шкаф", "B")).toHaveLength(2);
+  });
+
   it("maps a location, replacing what it was, or unmaps it", () => {
     expect(mapLocation(BASIS.book.locations, "dry box", "Cabinet")).toEqual([
       { spoolease: "dry box", tdfp: "Cabinet" },
