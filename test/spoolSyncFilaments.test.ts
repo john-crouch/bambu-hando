@@ -292,4 +292,18 @@ describe("a pair the user links by hand", () => {
     expect(added.rows).toMatchObject([{ kind: "add", filamentId: 555 }]);
     expect(added.answers).toEqual([]);
   });
+
+  it("keeps the code's other spools off 3DFP when the pair is an exception", () => {
+    const result = plan({
+      spoolease: [spool, sePool({ id: "2", tagId: "", slicerFilament: "P1" })],
+      tdfp: [other],
+      filaments: [filamentLink({ code: "P1", filamentId: 101 })],
+      answers: [given("local-only", "code:P1", [101])],
+      choices: chosen,
+    });
+    expect(result.rows).toMatchObject([
+      { kind: "linked", how: "chosen" },
+      { kind: "settled", spool: { id: "2" }, why: "local-only" },
+    ]);
+  });
 });

@@ -227,10 +227,10 @@ function read(
 
 /**
  * Plans again from what was read, for the answers and spools as they are now. key: the answer just given. Once a plan
- * was applied, what was read is out of date: both sides are read again.
+ * was applied, what was read is out of date: both sides are read again, as they are while a read is on its way.
  */
 function replan(model: SpoolsModel, sync: SyncPage, ctx: Ctx, key = ""): Step<SpoolsModel> {
-  if (sync.outcomes) return read(withPage(model, sync), ctx);
+  if (sync.outcomes || sync.state === "reading") return read(withPage(model, sync), ctx);
   if (!sync.basis) return [withPage(model, sync), []];
   const seq = sync.seq + 1;
   return [

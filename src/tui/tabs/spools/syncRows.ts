@@ -154,7 +154,7 @@ function ambiguousOptions(
         { kind: "link", code: tdfp.shortCode },
       ),
     ),
-    ...(row.rivals.length
+    ...(row.anyWay
       ? [answer("Pair them any way", "closest weights first", { kind: "pairAny" })]
       : []),
     ...row.candidates.map((tdfp) =>

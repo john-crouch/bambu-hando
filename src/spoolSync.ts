@@ -230,10 +230,17 @@ export type SyncRow =
       patch: SpoolPatch | null;
     }
   /**
+   * anyWay: --pair-any can pair it with its rivals (some candidate's tag doesn't rule it out).
    * Several 3DFP spools fit, or the ones that fit fit other SpoolEase spools too (`rivals`, their ids): uneven counts
    * of one filament (B3, B4) or several of it on both sides (B2).
    */
-  | { kind: "ambiguous"; spool: SpoolRecord; candidates: TdfpSpool[]; rivals: string[] }
+  | {
+      kind: "ambiguous";
+      spool: SpoolRecord;
+      candidates: TdfpSpool[];
+      rivals: string[];
+      anyWay: boolean;
+    }
   /** No 3DFP spool fits, and the catalog has none or several filaments to add it as. */
   | { kind: "suggest"; spool: SpoolRecord; filaments: TdfpFilament[] }
   /**
@@ -763,10 +770,11 @@ export function planSync(input: SyncInput): SyncPlan {
   const putOn = (spool: SpoolRecord, filamentId: number | null): boolean => {
     const code = spool.slicerFilament;
     if (!code) return false;
+    const linkedTo = filamentLinks.get(code)?.filamentId;
+    if (linkedTo !== undefined && filamentId !== null && !sameFilament(linkedTo, filamentId))
+      return true;
     answers.drop("local-only", codeKey(code), spool.id);
     if (filamentId === null) return false;
-    const linkedTo = filamentLinks.get(code)?.filamentId;
-    if (linkedTo !== undefined && !sameFilament(linkedTo, filamentId)) return true;
     answers.drop("distinct", distinctKey(code, canon(filamentId)), spool.id);
     return false;
   };
@@ -1137,6 +1145,7 @@ export function planSync(input: SyncInput): SyncPlan {
     for (const [member, pair] of pairAnyWay(members, rest)) pairings.set(member, pair);
   }
   const rest = unpaired();
+  const pairableRest = pairable();
   const claimed = new Set([...pairings.values()].map((pair) => pair.tdfp.shortCode));
   for (const spool of open) {
     const pairing = pairings.get(spool.id);
@@ -1152,7 +1161,13 @@ export function planSync(input: SyncInput): SyncPlan {
             (rest.get(other.id) ?? []).some((tdfp) => candidates.includes(tdfp)),
         )
         .map((other) => other.id);
-      bySpool.set(spool.id, { kind: "ambiguous", spool, candidates, rivals });
+      bySpool.set(spool.id, {
+        kind: "ambiguous",
+        spool,
+        candidates,
+        rivals,
+        anyWay: rivals.length > 0 && (pairableRest.get(spool.id) ?? []).length > 0,
+      });
       for (const tdfp of candidates) claimed.add(tdfp.shortCode);
     } else if (linkedTo !== undefined) {
       bySpool.set(spool.id, addRow(spool, linkedTo, input.filamentById?.(linkedTo) ?? null, false));

@@ -279,7 +279,7 @@ describe("planSync", () => {
     const twins = [tdSpool(), tdSpool({ shortCode: "DEF456" })];
     const result = plan({ tdfp: twins });
     expect(result.rows).toEqual([
-      { kind: "ambiguous", spool: sePool(), candidates: twins, rivals: [] },
+      { kind: "ambiguous", spool: sePool(), candidates: twins, rivals: [], anyWay: false },
     ]);
     expect(result.calls).toBe(0);
   });

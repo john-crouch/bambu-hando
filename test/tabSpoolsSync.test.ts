@@ -505,6 +505,18 @@ describe("after applying", () => {
     expect(answered.sync.answers.size).toBe(1);
   });
 
+  it("reads again for a second location saved while the first one's read is on its way", () => {
+    const saved = (model: SpoolsModel) =>
+      msg(model, {
+        type: "spools/syncLocationsSaved",
+        locations: [{ spoolease: "Rack", tdfp: "Shelf" }],
+      } as unknown as TabMsg)[0];
+    const twice = saved(saved(keys(applied(readPage()), ["m"])));
+    expect(twice.sync).toMatchObject({ state: "reading", planning: false });
+    const basis = basisOf(CLOSE.spoolease, CLOSE.tdfp);
+    expect(msg(twice, readyMsg(twice.sync.seq, basis))[0].sync.state).toBe("ready");
+  });
+
   it("keeps the answers for spools the plan left out", () => {
     const both = keys(readPage(), ["enter", "enter"]);
     const question = both.sync.answers.get("spool:1");

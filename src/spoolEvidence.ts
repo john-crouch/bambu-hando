@@ -223,7 +223,27 @@ export function tagsWorthReading(
   return [...new Set(codes)].sort();
 }
 
-/** "Pair them any way": the closest weights first (unknown last), then in the spools' order; extras stay unpaired. */
+/** How many of the spools can be paired at once, each with one of its options. */
+function mostPairs(options: ReadonlyMap<string, readonly string[]>): number {
+  const holder = new Map<string, string>();
+  const place = (id: string, tried: Set<string>): boolean => {
+    for (const code of options.get(id) ?? []) {
+      if (tried.has(code)) continue;
+      tried.add(code);
+      const held = holder.get(code);
+      if (held !== undefined && !place(held, tried)) continue;
+      holder.set(code, id);
+      return true;
+    }
+    return false;
+  };
+  return [...options.keys()].filter((id) => place(id, new Set())).length;
+}
+
+/**
+ * "Pair them any way": as many as can be, the closest weights first (unknown last), then in the spools' order; extras
+ * stay unpaired.
+ */
 export function pairAnyWay(
   spools: readonly SpoolRecord[],
   fits: ReadonlyMap<string, readonly TdfpSpool[]>,
@@ -242,8 +262,18 @@ export function pairAnyWay(
   );
   const pairs = new Map<string, Pairing>();
   const taken = new Set<string>();
+  const free = (spool: SpoolRecord): string[] =>
+    (fits.get(spool.id) ?? []).map((t) => t.shortCode).filter((code) => !taken.has(code));
+  const most = mostPairs(new Map(spools.map((spool) => [spool.id, free(spool)])));
   for (const { spool, tdfp } of options) {
     if (pairs.has(spool.id) || taken.has(tdfp.shortCode)) continue;
+    // A pair that would leave another spool without one it could have waits.
+    const others = new Map(
+      spools
+        .filter((other) => other.id !== spool.id && !pairs.has(other.id))
+        .map((other) => [other.id, free(other).filter((code) => code !== tdfp.shortCode)]),
+    );
+    if (pairs.size + 1 + mostPairs(others) < most) continue;
     pairs.set(spool.id, { tdfp, by: "any" });
     taken.add(tdfp.shortCode);
   }

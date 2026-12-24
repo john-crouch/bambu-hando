@@ -200,4 +200,15 @@ describe("pairing any way", () => {
       "2": "A any",
     });
   });
+
+  it("pairs as many as it can before the closest weights", () => {
+    const [b, z] = [td("B", 500), td("Z", 510)];
+    // 2 is closest to B, which is all 1 may take.
+    const spools = [se("2", 500), se("1", 520)];
+    const fits = new Map([
+      ["1", [b]],
+      ["2", [b, z]],
+    ]);
+    expect(paired(pairAnyWay(spools, fits))).toEqual({ "1": "B any", "2": "Z any" });
+  });
 });

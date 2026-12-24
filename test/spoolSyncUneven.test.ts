@@ -23,8 +23,8 @@ describe("uneven counts of one filament", () => {
   it("names the other SpoolEase spools a 3DFP spool fits (B3), and one link adds the other", () => {
     const result = plan({ spoolease: [sePool(), second] });
     expect(result.rows).toEqual([
-      { kind: "ambiguous", spool: sePool(), candidates: [tdSpool()], rivals: ["2"] },
-      { kind: "ambiguous", spool: second, candidates: [tdSpool()], rivals: ["1"] },
+      { kind: "ambiguous", spool: sePool(), candidates: [tdSpool()], rivals: ["2"], anyWay: true },
+      { kind: "ambiguous", spool: second, candidates: [tdSpool()], rivals: ["1"], anyWay: true },
     ]);
     const linked = plan({
       spoolease: [sePool(), second],
@@ -39,7 +39,13 @@ describe("uneven counts of one filament", () => {
   it("leaves the other 3DFP spool for import once one is linked (B4)", () => {
     const result = plan({ tdfp: [tdSpool(), spare] });
     expect(result.rows).toEqual([
-      { kind: "ambiguous", spool: sePool(), candidates: [tdSpool(), spare], rivals: [] },
+      {
+        kind: "ambiguous",
+        spool: sePool(),
+        candidates: [tdSpool(), spare],
+        rivals: [],
+        anyWay: false,
+      },
     ]);
     const linked = plan({
       tdfp: [tdSpool(), spare],

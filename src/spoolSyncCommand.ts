@@ -437,7 +437,7 @@ function rowLines(row: SyncRow): string[] {
         `${se(row.spool)}: several 3DFP spools fit (${codes})${others}: pick one with --link ${id}=<code>${after}`,
       ),
       indented(
-        `or --distinct ${id}=<code> for one that's another filament (a different formula, say); --duplicate <code>=<code> for a spool entered twice on 3DFP${row.rivals.length ? `; --pair-any ${id} pairs them any way` : ""}`,
+        `or --distinct ${id}=<code> for one that's another filament (a different formula, say); --duplicate <code>=<code> for a spool entered twice on 3DFP${row.anyWay ? `; --pair-any ${id} pairs them any way` : ""}`,
       ),
       indented(evidenceLine(row.spool, row.candidates)),
     ];

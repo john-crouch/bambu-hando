@@ -52,6 +52,17 @@ describe("the answers a question offers", () => {
     );
   });
 
+  it("doesn't offer pairing any way when the tags rule out every pair", () => {
+    const [first] = plan({
+      spoolease: [se("1", 500, { tagId: "04AA" }), se("2", 501, { tagId: "04BB" })],
+      tdfp: [td("A", 503)],
+      tags: new Map([["A", "04CC"]]),
+    }).rows;
+    expect(first).toMatchObject({ kind: "ambiguous", rivals: ["2"], anyWay: false });
+    expect(labels(first)).toContain("Link to A");
+    expect(labels(first)).not.toContain("Pair them any way");
+  });
+
   it("offers adding as each fitting filament or keeping it off 3DFP, and one online search when none fits", () => {
     const suggest = plan({ spoolease: [se("1", 500)], tdfp: [], filamentsFor: () => [] }).rows[0];
     expect(suggest?.kind).toBe("suggest");
