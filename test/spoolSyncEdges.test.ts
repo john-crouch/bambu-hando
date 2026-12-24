@@ -143,3 +143,18 @@ describe("--same", () => {
     );
   });
 });
+
+describe("a used-up 3DFP spool another console's spool is linked to since", () => {
+  it("keeps its weight and its ID", () => {
+    const moved = tdSpool({ remainingGrams: 40, externalId: "spoolease:5" });
+    const result = plan({
+      spoolease: [],
+      tdfp: [moved],
+      links: [],
+      answers: [{ kind: "used-up", key: "tdfp:ABC123", at: NOW.toISOString() }],
+      linkedElsewhere: new Set(["ABC123"]),
+    });
+    expect(result.rows.filter((row) => row.kind === "zero")).toEqual([]);
+    expect(result).toMatchObject({ calls: 0, changes: 0 });
+  });
+});

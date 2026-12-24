@@ -32,6 +32,7 @@ import {
   startSpoolEaseServer,
   TEST_SECURITY_KEY,
 } from "./spooleaseServer.js";
+import { filament } from "./syncFixtures.js";
 
 const NOW = new Date("2026-11-15T13:00:00Z");
 
@@ -127,6 +128,20 @@ describe("the spool sync session", () => {
         row.kind === "linked" ? [`${row.spool.id}=${row.tdfp.shortCode} ${row.evidence}`] : [],
       ),
     ).toEqual(["1=BBB222 tag", "2=AAA111 rest"]);
+  });
+
+  it("finds the catalog filaments of a brand spelled another way, through the brand aliases", async () => {
+    spoolease.spools = [seSpool({ brand: "Sunlu 3D" })];
+    tdfp.spools = [];
+    const basis = await readSyncBasis(api, connection());
+    catalog.saveSummaries([filament({ materialType: "2.0" })], NOW);
+    expect(planWith(basis, {}, catalog, NOW).rows).toMatchObject([
+      { kind: "suggest", filaments: [] },
+    ]);
+    basis.book.brandAliases = [{ from: "sunlu3d", to: "sunlu" }];
+    expect(planWith(basis, {}, catalog, NOW).rows).toMatchObject([
+      { kind: "add", filamentId: 101 },
+    ]);
   });
 
   it("applies a plan and saves the links, telling a plan apart by what it writes", async () => {

@@ -82,6 +82,7 @@ export function planWith(
   catalog: FilamentCatalog,
   now: Date,
 ): SyncPlan {
+  const brandKeys = catalog.brandKeys();
   return planSync({
     spoolease: basis.spoolease,
     tdfp: basis.tdfp,
@@ -92,8 +93,14 @@ export function planWith(
     locations: basis.book.locations,
     tags: basis.tags,
     choices,
-    filamentsFor: (spool) =>
-      catalog.search({ words: `${spool.brand} ${spool.material}` }, CATALOG_LOOKUP),
+    // By the brand as SpoolEase spells it, and as the catalog does where an alias makes them one (B6).
+    filamentsFor: (spool, brand) => {
+      const found = catalog.search({ words: `${spool.brand} ${spool.material}` }, CATALOG_LOOKUP);
+      const aliased = brandKeys
+        .filter((key) => brand(key) === brand(spool.brand))
+        .flatMap((key) => catalog.search({ brand: key, words: spool.material }, CATALOG_LOOKUP));
+      return [...new Map([...found, ...aliased].map((f) => [f.id, f])).values()];
+    },
     filamentById: (id) => catalog.get(id)?.filament ?? null,
     canonicalFilament: (id) => catalog.get(id)?.filament.id ?? id,
     linkedElsewhere: basis.linkedElsewhere,

@@ -122,6 +122,24 @@ describe("several spools of one filament on both sides (B2)", () => {
     expect(known.tagReads).toEqual([]);
   });
 
+  it("never pairs spools any way when their tags are known to differ", () => {
+    const input = {
+      spoolease: [se("1", 500, { tagId: "04AA" }), se("2", 690), se("3", 710)],
+      tdfp: [td("A", 500), td("B", 700, { bambuTagId: null }), td("C", 700, { bambuTagId: null })],
+      tags: new Map([["A", "04CC"]]),
+    };
+    const result = plan({ ...input, choices: { pairAny: new Set(["1"]) } });
+    expect(pairs(result).some((pair) => pair.startsWith("1=A"))).toBe(false);
+    expect(() =>
+      plan({
+        spoolease: [se("1", 500, { tagId: "04AA" })],
+        tdfp: [td("A", 500)],
+        tags: input.tags,
+        choices: { pairAny: new Set(["1"]) },
+      }),
+    ).toThrow(new SyncPlanError("#1 has no question that --pair-any answers"));
+  });
+
   it("refuses --pair-any for a spool with nothing to pair", () => {
     expect(() =>
       plan({

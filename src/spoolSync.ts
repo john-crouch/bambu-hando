@@ -18,6 +18,7 @@ import {
   type PairingFacts,
   pairAnyWay,
   pairByEvidence,
+  tagsDiffer,
   tagsWorthReading,
 } from "./spoolEvidence.js";
 import type { SpoolRecord } from "./spoolease.js";
@@ -391,7 +392,7 @@ export interface SyncInput {
   canonicalFilament?: (id: number) => number;
   choices?: SyncChoices;
   /** Catalog filaments that might be this spool's (the planner filters them). */
-  filamentsFor?: (spool: SpoolRecord) => TdfpFilament[];
+  filamentsFor?: (spool: SpoolRecord, brand: BrandOf) => TdfpFilament[];
   /** A catalog filament by id, for a chosen add. */
   filamentById?: (id: number) => TdfpFilament | null;
   /** 3DFP spools linked to another console's spools: never linked here by the SpoolEase ID they keep. */
@@ -752,6 +753,24 @@ export function planSync(input: SyncInput): SyncPlan {
   const apart = (code: string, filamentId: number) =>
     code !== "" && answers.has("distinct", distinctKey(code, canon(filamentId)));
 
+  /** What a pair kept against its CSV code's filament link is remembered by, while its 3DFP filament stays. */
+  const keepKey = (spool: SpoolRecord, tdfp: TdfpSpool, filamentId: number) =>
+    `${spoolKey(spool)}|${tdfpKey(tdfp.shortCode)}|filament:${canon(filamentId)}`;
+  /**
+   * The user puts a spool on 3DFP as this filament: its CSV code isn't kept off 3DFP any more, nor told apart from the
+   * filament, unless the code stays linked to another one. True when it does.
+   */
+  const putOn = (spool: SpoolRecord, filamentId: number | null): boolean => {
+    const code = spool.slicerFilament;
+    if (!code) return false;
+    answers.drop("local-only", codeKey(code), spool.id);
+    if (filamentId === null) return false;
+    const linkedTo = filamentLinks.get(code)?.filamentId;
+    if (linkedTo !== undefined && !sameFilament(linkedTo, filamentId)) return true;
+    answers.drop("distinct", distinctKey(code, canon(filamentId)), spool.id);
+    return false;
+  };
+
   const dropped: SyncRow[] = [];
   const bySpool = new Map<string, SyncRow>();
   const takenCodes = new Set<string>();
@@ -797,10 +816,7 @@ export function planSync(input: SyncInput): SyncPlan {
         moved.push("3dfp");
       const changed = moved.length > 0;
       // This pair kept as it is by an earlier answer, while its 3DFP filament stays the one it was kept with.
-      const keptKey =
-        filamentId === null
-          ? null
-          : `${spoolKey(spool)}|${tdfpKey(tdfp.shortCode)}|filament:${canon(filamentId)}`;
+      const keptKey = filamentId === null ? null : keepKey(spool, tdfp, filamentId);
       const fits =
         (keptKey !== null && answers.has("keep", keptKey)) ||
         (expected !== undefined && filamentId !== null
@@ -911,13 +927,18 @@ export function planSync(input: SyncInput): SyncPlan {
     const spool = seById.get(id);
     const tdfp = tdByCode.get(code);
     if (!spool || !tdfp) continue;
+    // Linked against the code's filament link: the pair is remembered as kept, so it isn't asked about again.
+    const filamentId = knownFilament(tdfp.filamentId);
+    if (putOn(spool, filamentId) && filamentId !== null)
+      answers.give("keep", keepKey(spool, tdfp, filamentId), id, input.now);
     bySpool.set(id, linkedRow(spool, tdfp, null, "chosen", input.now));
     takenCodes.add(code);
   }
   for (const [id, filamentId] of chosenAdds) {
     const spool = seById.get(id);
-    if (spool)
-      bySpool.set(id, addRow(spool, filamentId, input.filamentById?.(filamentId) ?? null, true));
+    if (!spool) continue;
+    putOn(spool, knownFilament(filamentId));
+    bySpool.set(id, addRow(spool, filamentId, input.filamentById?.(filamentId) ?? null, true));
   }
 
   // A pair linked across brand spellings teaches that they're one brand (B6): pairs that stay linked as they are, and
@@ -1006,7 +1027,7 @@ export function planSync(input: SyncInput): SyncPlan {
   );
   /** The catalog filaments a spool fits by name, but for those answered apart from its CSV code. */
   const named = (spool: SpoolRecord) =>
-    addCandidates(spool, input.filamentsFor?.(spool) ?? [], brand).filter(
+    addCandidates(spool, input.filamentsFor?.(spool, brand) ?? [], brand).filter(
       (f) => !apart(spool.slicerFilament, f.id),
     );
   /** Of `named`, those no other CSV code is linked to. */
@@ -1083,13 +1104,21 @@ export function planSync(input: SyncInput): SyncPlan {
         ]),
     );
   };
+  /** What's unpaired, without the 3DFP spools whose tag is known to be another spool's: any way isn't that way. */
+  const pairable = () =>
+    new Map(
+      [...unpaired()].map(([id, candidates]) => {
+        const spool = seById.get(id);
+        return [id, candidates.filter((tdfp) => !spool || !tagsDiffer(spool, tdfp, facts))];
+      }),
+    );
   // Asked before any pairing any way, so an answer for each spool of a group is heard, and one evidence paired too.
-  const askedBefore = unpaired();
+  const askedBefore = pairable();
   for (const id of choices.pairAny ?? []) {
     const evidenced = (pairings.get(id)?.by ?? null) !== null;
     if (!askedBefore.get(id)?.length && !evidenced) continue;
     answering.take("pairAny", id);
-    const rest = unpaired();
+    const rest = pairable();
     if (!rest.get(id)?.length) continue;
     // The spools linked to this one through a 3DFP spool they both fit.
     const group = new Set([id]);
@@ -1165,9 +1194,12 @@ export function planSync(input: SyncInput): SyncPlan {
   const tdfpOnly: SyncRow[] = freeTdfp
     .filter((tdfp) => !claimed.has(tdfp.shortCode))
     .map((tdfp) => ({ kind: "tdfp-only", tdfp }));
+  // A used-up spool still holding its ID is finished off, unless another console's spool is linked to it since: the
+  // weight and ID are that one's.
   for (const tdfp of input.tdfp)
     if (
       answers.has("used-up", tdfpKey(tdfp.shortCode)) &&
+      !input.linkedElsewhere?.has(tdfp.shortCode) &&
       tdfp.remainingGrams > 0 &&
       tdfp.externalId?.startsWith(EXTERNAL_ID_PREFIX) &&
       !takenCodes.has(tdfp.shortCode) &&

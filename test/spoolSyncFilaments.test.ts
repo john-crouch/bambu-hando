@@ -242,3 +242,54 @@ describe("filament answers that don't fit", () => {
     );
   });
 });
+
+describe("a pair the user links by hand", () => {
+  const spool = sePool({ slicerFilament: "P1" });
+  const other = tdSpool({ shortCode: "XYZ", filamentId: 202, remainingGrams: 564 });
+  const chosen = { link: new Map([["1", "XYZ"]]) };
+
+  it("isn't asked about again when its CSV code is linked to another filament", () => {
+    const filaments = [filamentLink({ code: "P1", filamentId: 101 })];
+    const first = plan({ spoolease: [spool], tdfp: [other], filaments, choices: chosen });
+    expect(first.rows).toMatchObject([{ kind: "linked", how: "chosen" }]);
+    const row = first.rows[0];
+    if (row?.kind !== "linked") throw new Error("not linked");
+    const next = plan({
+      spoolease: [spool],
+      tdfp: [other],
+      filaments,
+      links: [row.after],
+      answers: first.answers,
+    });
+    expect(next.rows).toMatchObject([{ kind: "linked", how: "kept" }]);
+  });
+
+  it("takes back that its CSV code is another filament, when the link makes it that one", () => {
+    const answers = [given("distinct", "code:P1|filament:202")];
+    const result = plan({ spoolease: [spool], tdfp: [other], answers, choices: chosen });
+    expect(result.answers).toEqual([]);
+    // Linked to another filament all the same, the code still isn't this one.
+    const exception = plan({
+      spoolease: [spool],
+      tdfp: [other],
+      answers,
+      filaments: [filamentLink({ code: "P1", filamentId: 101 })],
+      choices: chosen,
+    });
+    expect(exception.answers.map((answer) => answer.kind).sort()).toEqual(["distinct", "keep"]);
+  });
+
+  it("takes back that its filament stays off 3DFP, and so does adding it", () => {
+    const answers = [given("local-only", "code:P1", [])];
+    const linked = plan({ spoolease: [spool], tdfp: [other], answers, choices: chosen });
+    expect(linked.answers).toEqual([]);
+    const added = plan({
+      spoolease: [spool],
+      tdfp: [],
+      answers: [...answers, given("distinct", "code:P1|filament:555")],
+      choices: { add: new Map([["1", 555]]) },
+    });
+    expect(added.rows).toMatchObject([{ kind: "add", filamentId: 555 }]);
+    expect(added.answers).toEqual([]);
+  });
+});
