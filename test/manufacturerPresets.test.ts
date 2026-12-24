@@ -9,8 +9,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 
 import type { PresetConfig } from "../src/bambuProfiles.js";
 import { SystemProfiles } from "../src/bambuProfiles.js";
-import { buildPreset, presetPath } from "../src/bambuStudio.js";
-import { type FilamentDb, loadFilamentDb, manufacturerFor } from "../src/filamentDb.js";
+import { buildPreset, presetPath, presetRange } from "../src/bambuStudio.js";
+import {
+  type ExportValue,
+  type FilamentDb,
+  loadFilamentDb,
+  manufacturerFor,
+} from "../src/filamentDb.js";
 import { filamentDetail, type TdfpSpool } from "../src/filamentProfiles.js";
 import type { FilamentProfile } from "../src/models.js";
 import { previewPlan } from "../src/planPreview.js";
@@ -227,6 +232,23 @@ describe("manufacturer presets in buildPreset", () => {
     expect(preset.nozzle_temperature).toEqual(["265"]);
     expect(preset.nozzle_temperature_range_low).toEqual(["230"]);
     expect(preset.nozzle_temperature_range_high).toEqual(["265"]);
+  });
+
+  it("never writes a range upside down when the manufacturer gives only one end of it", () => {
+    const profile = asaProfile();
+    const maker = manufacturerFor(db, profile.sourceIds, null);
+    if (!maker) throw new Error("no line");
+    const only = (key: string, value: number): typeof maker => ({
+      preset: null,
+      match: {
+        line: { ...maker.match.line, materialSettings: {} },
+        properties: { [key]: { ...maker.match.properties.nozzle_min_c, value } as ExportValue },
+      },
+    });
+    const source = { ...profile, nozzleTempMin: 200, nozzleTempMax: 230 };
+    expect(presetRange(source, only("nozzle_min_c", 240))).toEqual({ low: 240, high: 240 });
+    expect(presetRange(source, only("nozzle_max_c", 190))).toEqual({ low: 190, high: 190 });
+    expect(presetRange(source, only("nozzle_min_c", 210))).toEqual({ low: 210, high: 230 });
   });
 
   it("finds a SpoolmanDB profile's line by its entry id", () => {

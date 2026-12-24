@@ -122,8 +122,13 @@ function rangeOf(
   const own = manufacturer ? withManufacturerRange(profile, manufacturer.match) : profile;
   // The manufacturer's values give the range when they have one (a preset's own, Generic's included), else the line's
   // manufacturer range, else the source's; widened only for the user's own calibrated temperature.
-  let low = firstNumber(maker.values.nozzle_temperature_range_low) ?? own.nozzleTempMin;
-  let high = firstNumber(maker.values.nozzle_temperature_range_high) ?? own.nozzleTempMax;
+  const makerLow = firstNumber(maker.values.nozzle_temperature_range_low);
+  const makerHigh = firstNumber(maker.values.nozzle_temperature_range_high);
+  let low = makerLow ?? own.nozzleTempMin;
+  let high = makerHigh ?? own.nozzleTempMax;
+  // With one end the manufacturer's, a source's end past it gives way: the range is never upside down.
+  if (low > high && makerLow !== null && makerHigh === null) high = low;
+  else if (low > high && makerLow === null && makerHigh !== null) low = high;
   const calibrated = profile.calibration?.printTemp;
   if (calibrated !== undefined) {
     low = Math.min(low, Math.round(calibrated));
