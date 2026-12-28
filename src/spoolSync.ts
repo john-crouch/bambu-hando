@@ -1271,15 +1271,19 @@ export function planSync(input: SyncInput): SyncPlan {
     .sort(byId)
     .map((spool) => bySpool.get(spool.id))
     .filter((row): row is SyncRow => row !== undefined);
-  // A 3DFP spool alone holding a linked spool's tag is that spool entered twice: either side's tag of a Bambu Lab spool.
   const linkedRows = spoolRows.filter((row) => row.kind === "linked");
   // One still naming a SpoolEase spool linked to another is what a moved link left, its clear not gone through: the ID
-  // is cleared, and the tag unless it's known to be another. Not one another console links (the ID is that console's
-  // spool), nor a used-up one, which is finished off.
+  // is cleared, and the tag unless it's known to be another. Only beside a link the book held (one matched this run
+  // may have picked the wrong spool), and when brand and material agree, as for a recorded link; not one another
+  // console links (the ID is that console's spool), nor a used-up one, which is finished off.
   const leftover = (tdfp: TdfpSpool): SyncRow | null => {
     const linked = linkedRows.find(
       (row) =>
-        tdfp.externalId === externalIdFor(row.spool.id) && row.tdfp.shortCode !== tdfp.shortCode,
+        row.before !== null &&
+        tdfp.externalId === externalIdFor(row.spool.id) &&
+        row.tdfp.shortCode !== tdfp.shortCode &&
+        brand(tdfp.brand) === brand(row.spool.brand) &&
+        squash(tdfp.material) === squash(row.spool.material),
     );
     if (
       !linked ||
@@ -1302,6 +1306,7 @@ export function planSync(input: SyncInput): SyncPlan {
       patch,
     };
   };
+  // A 3DFP spool alone holding a linked spool's tag is that spool entered twice: either side's tag of a Bambu Lab spool.
   // One whose link this run drops isn't: the tag it holds may be one that link left there.
   const tdfpOnly: SyncRow[] = freeTdfp
     .filter((tdfp) => !claimed.has(tdfp.shortCode))

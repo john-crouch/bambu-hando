@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { tagUids } from "../src/spoolEvidence.js";
 import { addCandidates, planSync, type SyncRow, spoolsMatch } from "../src/spoolSync.js";
-import { planSignature } from "../src/spoolSyncSession.js";
+import { outcomeTarget, planSignature } from "../src/spoolSyncSession.js";
 import {
   bambuFilament,
   bambuSpool,
@@ -393,6 +393,55 @@ describe("pairing Bambu Lab spools by their tags", () => {
       expect(planSignature(nextRun(undefined, { linkedElsewhere: new Set(["BBL001"]) }))).not.toBe(
         shown,
       );
+    });
+
+    it("leaves a 3DFP spool of another brand or material alone: the ID is another console's spool", () => {
+      for (const other of [{ brand: "Polymaker" }, { material: "ABS" }]) {
+        const result = plan({
+          tdfp: [
+            bambuTdSpool({ externalId: "spoolease:7", ...other }),
+            bambuTdSpool({
+              shortCode: "BBL002",
+              bambuTagId: "0E5F2EA3",
+              externalId: "spoolease:7",
+            }),
+          ],
+          links: [link({ spoolease: "7", tdfp: "BBL002", tag: "0E5F2EA3" })],
+        });
+        expect(kinds(result.rows)).toEqual(["linked", "tdfp-only"]);
+      }
+    });
+
+    it("follows only a link the book held: one matched in this run may have picked the wrong spool", () => {
+      // Both name #7, so neither is recorded; the tag picks BBL002 this run.
+      const result = plan({
+        tdfp: [
+          bambuTdSpool({ externalId: "spoolease:7", bambuTagId: null }),
+          bambuTdSpool({ shortCode: "BBL002", bambuTagId: "0E5F2EA3", externalId: "spoolease:7" }),
+        ],
+        links: [],
+      });
+      expect(result.rows.some((row) => row.kind === "leftover")).toBe(false);
+    });
+
+    it("isn't planned in the run that moves the link: that run's unlink clears it", () => {
+      const result = plan({
+        tdfp: [
+          bambuTdSpool({ externalId: "spoolease:7", bambuTagId: "0E8161A3" }),
+          bambuTdSpool({ shortCode: "BBL002", bambuTagId: "0E5F2EA3" }),
+        ],
+        links: [link({ spoolease: "7", tdfp: "BBL001", tag: "0E8161A3" })],
+        choices: { link: new Map([["7", "BBL002"]]) },
+      });
+      expect(kinds(result.rows)).toEqual(["unlinked", "linked", "tdfp-only"]);
+      expect(result.rows[0]).toMatchObject({
+        kind: "unlinked",
+        patch: { externalId: null, bambuTagId: null },
+      });
+    });
+
+    it("names its 3DFP spool when it fails", () => {
+      expect(outcomeTarget(nextRun().rows[1] as SyncRow)).toBe("BBL001");
     });
 
     it("is nothing to clear when its spool isn't linked to another one", () => {
