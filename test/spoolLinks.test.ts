@@ -123,6 +123,7 @@ describe("spool links", () => {
         brandAliases: [],
         answers: [],
         locations: [],
+        cleanups: [],
       },
     ]);
   });
@@ -193,6 +194,10 @@ const fullBook = (): LinkBook => ({
     { kind: "keep", key: "tdfp:UVW456", at: "2026-11-20T10:00:00.000Z" },
   ],
   locations: [{ spoolease: "Shelf A", tdfp: "Rack 1" }],
+  cleanups: [
+    { tdfp: "OLD001", spoolease: "1", tag: true },
+    { tdfp: "OLD002", spoolease: "2", tag: false },
+  ],
 });
 
 describe("link book version 2", () => {
@@ -221,6 +226,7 @@ describe("link book version 2", () => {
       brandAliases: [],
       answers: [],
       locations: [],
+      cleanups: [],
     });
     expect(a.linkedElsewhere).toEqual(new Set(["GHI789"]));
     const b = await loadBook(path, "acct1", "console-b");
@@ -278,6 +284,7 @@ describe("link book version 2", () => {
       brandAliases: [],
       answers: [],
       locations: [],
+      cleanups: [],
     });
   });
 
@@ -318,6 +325,14 @@ describe("link book version 2", () => {
         { kind: "keep", at: "x" },
       ],
       locations: [...good.locations, { spoolease: "Shelf B", tdfp: 4 }, "Shelf C"],
+      cleanups: [
+        ...good.cleanups,
+        { tdfp: "OLD003" },
+        { tdfp: "", spoolease: "1", tag: true },
+        { tdfp: "OLD004", spoolease: "1", tag: "yes" },
+        // One per 3DFP spool: a second entry for one is damage.
+        { tdfp: "OLD001", spoolease: "9", tag: false },
+      ],
     };
     await writeFile(path, JSON.stringify({ version: 2, books: [book] }), "utf-8");
     const loaded = await loadBook(path, "acct1", "console-a");
@@ -352,6 +367,7 @@ describe("link book version 2", () => {
       brandAliases: [],
       answers: [],
       locations: [],
+      cleanups: [],
     });
   });
 

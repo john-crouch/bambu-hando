@@ -111,6 +111,7 @@ export function planWith(
     filamentById: (id) => catalog.get(id)?.filament ?? null,
     canonicalFilament: (id) => catalog.get(id)?.filament.id ?? id,
     linkedElsewhere: basis.linkedElsewhere,
+    cleanups: basis.book.cleanups,
     now,
   });
 }
@@ -371,6 +372,7 @@ export async function applyPlan(
     filaments: applied.filaments,
     brandAliases: plan.brandAliases,
     answers: plan.answers,
+    cleanups: applied.cleanups,
   });
   if (applied.outcomes.some((outcome) => outcome.ok || outcome.created)) await forgetSpools();
   return { applied, setAside };

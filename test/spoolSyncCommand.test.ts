@@ -358,12 +358,9 @@ describe("bambu-hando 3dfp sync", () => {
   it("clears what a moved link left on the old 3DFP spool when that update didn't go through", async () => {
     await sync("--yes");
     tdfp.spools.push(serverSpool({ short_code: "DEF456", remaining_grams: 1000 }));
-    await sync("--yes", "--refresh", "--link", "1=DEF456");
-    // As if the old spool's update hadn't gone through.
-    const old = tdfp.spools.find((spool) => spool.short_code === "ABC123");
-    if (!old) throw new Error("ABC123 is gone");
-    old.external_id = "spoolease:1";
-    old.bambu_tag_id = "04A1B2C3D4E5F6";
+    tdfp.replies["PATCH /api/v1/my/spools"] = { status: 500, body: { error: "down" } };
+    expect((await sync("--yes", "--refresh", "--link", "1=DEF456")).code).toBe(1);
+    delete tdfp.replies["PATCH /api/v1/my/spools"];
     const asked = await sync("--dry-run", "--refresh");
     expect(asked.stdout).toContain(
       "Clean up  ABC123 Sunlu PETG Vivid Yellow: SpoolEase ID #1 and its tag cleared, #1 is linked to DEF456 now (an earlier sync's update of it didn't go through)",
@@ -371,12 +368,11 @@ describe("bambu-hando 3dfp sync", () => {
     expect(asked.stdout).not.toContain("Duplicate");
     const before = writes().length;
     expect((await sync("--yes")).code).toBe(0);
-    expect(writes().slice(before)).toEqual([
-      [
-        "PATCH",
-        "/api/v1/my/spools",
-        [{ short_code: "ABC123", external_id: null, bambu_tag_id: null }],
-      ],
+    // The new link's update, sent again, and the clean-up.
+    const [sent] = writes().slice(before);
+    expect(sent?.[2]).toEqual([
+      expect.objectContaining({ short_code: "DEF456", external_id: "spoolease:1" }),
+      { short_code: "ABC123", external_id: null, bambu_tag_id: null },
     ]);
     expect(await savedLinks()).toMatchObject([{ spoolease: "1", tdfp: "DEF456" }]);
     const again = await sync("--dry-run", "--refresh");

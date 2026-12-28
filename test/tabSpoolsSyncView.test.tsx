@@ -134,6 +134,7 @@ describe.each(SIZES)("the 3DFP sync page at %ix%i", (columns, rows) => {
     basis.book.links = [
       link({ spoolease: "9", tdfp: "Z", tag: null, agreed: { spoolease: 300, tdfp: 300 } }),
     ];
+    basis.book.cleanups = [{ tdfp: "Y", spoolease: "9", tag: true }];
     const lines = page(keys(ready(ctx, readyMsg(1, basis)), ctx, "down"), ctx);
     expectExact(lines, ctx);
     const text = lines.join("\n");

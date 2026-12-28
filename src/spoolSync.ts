@@ -30,6 +30,7 @@ import { remainingGrams } from "./spoolInventory.js";
 import {
   type Answer,
   type BrandAlias,
+  type Cleanup,
   EXTERNAL_ID_PREFIX,
   externalIdFor,
   externalIdIsOurs,
@@ -369,6 +370,8 @@ export interface SyncPlan {
   brandAliases: BrandAlias[];
   /** Links of the spools a plan of some spools (`only`) leaves out, kept exactly as they were. */
   carried: SpoolLink[];
+  /** The book's clean-ups still to make, whichever spools the plan is of: those its `leftover` rows make. */
+  cleanups: Cleanup[];
   /**
    * 3DFP spools whose tag, read one by one (a call each), could tell apart the spools still asked about: candidates
    * of a SpoolEase spool with a tag, while theirs is unknown.
@@ -442,6 +445,8 @@ export interface SyncInput {
   filamentById?: (id: number) => TdfpFilament | null;
   /** 3DFP spools linked to another console's spools: never linked here by the SpoolEase ID they keep. */
   linkedElsewhere?: ReadonlySet<string>;
+  /** The book's record of moved links' clears that didn't go through. */
+  cleanups?: readonly Cleanup[];
   /** 3DFP spools' tags as read one by one (null: none), to tell spools of one filament apart. */
   tags?: ReadonlyMap<string, string | null>;
   /** The book's location map: SpoolEase assigned location → 3DFP saved location. */
@@ -1272,21 +1277,22 @@ export function planSync(input: SyncInput): SyncPlan {
     .map((spool) => bySpool.get(spool.id))
     .filter((row): row is SyncRow => row !== undefined);
   const linkedRows = spoolRows.filter((row) => row.kind === "linked");
-  // One still naming a SpoolEase spool linked to another is what a moved link left, its clear not gone through: the ID
-  // is cleared, and the tag unless it's known to be another. Only beside a link the book held (one matched this run
-  // may have picked the wrong spool), and when brand and material agree, as for a recorded link; not one another
-  // console links (the ID is that console's spool), nor a used-up one, which is finished off.
-  const leftover = (tdfp: TdfpSpool): SyncRow | null => {
-    const linked = linkedRows.find(
-      (row) =>
-        row.before !== null &&
-        tdfp.externalId === externalIdFor(row.spool.id) &&
-        row.tdfp.shortCode !== tdfp.shortCode &&
-        brand(tdfp.brand) === brand(row.spool.brand) &&
-        squash(tdfp.material) === squash(row.spool.material),
-    );
+  const cleanups = new Map((input.cleanups ?? []).map((cleanup) => [cleanup.tdfp, cleanup]));
+  // One the book recorded a moved link's failed clear of, still naming that SpoolEase spool, now linked to another: the
+  // ID is cleared, and the tag if the clear was to, unless it's known to be another. Only that record tells it apart
+  // from a spool another console named with the same ID. Not one another console links now, nor a used-up one, which
+  // is finished off.
+  const leftover = (tdfp: TdfpSpool): Extract<SyncRow, { kind: "leftover" }> | null => {
+    const cleanup = cleanups.get(tdfp.shortCode);
+    const linked =
+      cleanup &&
+      linkedRows.find(
+        (row) => row.spool.id === cleanup.spoolease && row.tdfp.shortCode !== tdfp.shortCode,
+      );
     if (
+      !cleanup ||
       !linked ||
+      tdfp.externalId !== externalIdFor(cleanup.spoolease) ||
       unlinkedCodes.has(tdfp.shortCode) ||
       input.linkedElsewhere?.has(tdfp.shortCode) ||
       answers.has("used-up", tdfpKey(tdfp.shortCode))
@@ -1296,7 +1302,7 @@ export function planSync(input: SyncInput): SyncPlan {
     const onTdfp = tdfpTag(tdfp, facts);
     const held = onTdfp === undefined ? propertiesTag(tdfp) : onTdfp;
     const patch: SpoolPatch = { externalId: null };
-    if ((onTdfp === undefined && held === null) || holdsTag(linked.spool, held))
+    if (cleanup.tag && ((onTdfp === undefined && held === null) || holdsTag(linked.spool, held)))
       patch.bambuTagId = null;
     return {
       kind: "leftover",
@@ -1400,6 +1406,10 @@ export function planSync(input: SyncInput): SyncPlan {
     filaments: [...filamentLinks.values()],
     brandAliases,
     carried,
+    cleanups: planned.flatMap((row) => {
+      const cleanup = row.kind === "leftover" ? cleanups.get(row.tdfp.shortCode) : undefined;
+      return cleanup ? [cleanup] : [];
+    }),
     tagReads: tagsWorthReading(
       open.filter((spool) => !only || only.has(spool.id)),
       fits,
@@ -1426,6 +1436,8 @@ export interface AppliedSync {
    * plan has none for is, one per code, in the plan's order.
    */
   filaments: FilamentLink[];
+  /** The clean-ups to keep: the plan's, but those made, and each moved link's clear that didn't go through. */
+  cleanups: Cleanup[];
   /** One per row that needed API calls, in the plan's order. */
   outcomes: RowOutcome[];
   /** Requests sent: what the quota was charged. */
@@ -1627,9 +1639,32 @@ export async function applySync(
     )
       record(row.spool, row.filamentId, "added");
   }
+  // A moved link whose clear failed leaves its ID on the old spool: recorded, the next sync finishes the clear.
+  const cleanups = plan.cleanups.filter(
+    (cleanup) =>
+      !outcomes.some(
+        (outcome) =>
+          outcome.ok &&
+          outcome.row.kind === "leftover" &&
+          outcome.row.tdfp.shortCode === cleanup.tdfp,
+      ),
+  );
+  for (const { row, ok } of outcomes)
+    if (
+      !ok &&
+      row.kind === "unlinked" &&
+      row.reason === "replaced" &&
+      row.patch?.externalId === null
+    )
+      cleanups.push({
+        tdfp: row.link.tdfp,
+        spoolease: row.link.spoolease,
+        tag: "bambuTagId" in row.patch,
+      });
   return {
     links,
     filaments: recordFilamentLinks(plan.filaments, [...filaments.values()]),
+    cleanups,
     outcomes,
     calls,
   };

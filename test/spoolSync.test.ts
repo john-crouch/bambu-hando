@@ -782,6 +782,7 @@ describe("applySync", () => {
         spoolease: [sePool()],
         tdfp: [tdSpool(), tdSpool({ shortCode: leftBehind, externalId: "spoolease:1" })],
         links: [link()],
+        cleanups: [{ tdfp: leftBehind, spoolease: "1", tag: true }],
         now: NOW,
         filamentsFor: () => [],
       });
@@ -793,6 +794,7 @@ describe("applySync", () => {
     ]);
     expect(server.spools.find((spool) => spool.short_code === "OLD001")?.external_id).toBeNull();
     expect(cleared.links.map((l) => `${l.spoolease}=${l.tdfp}`)).toEqual(["1=ABC123"]);
+    expect(cleared.cleanups).toEqual([]);
 
     const failed = await applySync(plan("GONE01"), client);
     expect(failed.outcomes.map((o) => [o.row.kind, o.error])).toEqual([
@@ -800,6 +802,29 @@ describe("applySync", () => {
       ["leftover", "3DFilamentProfiles: Spool not found (not_found)"],
     ]);
     expect(failed.links.map((l) => `${l.spoolease}=${l.tdfp}`)).toEqual(["1=ABC123"]);
+    expect(failed.cleanups).toEqual([{ tdfp: "GONE01", spoolease: "1", tag: true }]);
+  });
+
+  it("records a moved link's clear that didn't go through, so the next sync finishes it", async () => {
+    const plan = (externalId: string | null) =>
+      planSync({
+        spoolease: [sePool()],
+        tdfp: [tdSpool({ shortCode: "OLD001", externalId }), tdSpool()],
+        links: [link({ tdfp: "OLD001" })],
+        cleanups: [{ tdfp: "ZZZ999", spoolease: "4", tag: false }],
+        choices: { link: new Map([["1", "ABC123"]]) },
+        now: NOW,
+        filamentsFor: () => [],
+      });
+    server.replies["PATCH /api/v1/my/spools"] = { status: 500, body: { error: "down" } };
+    const failed = await applySync(plan("spoolease:1"), client);
+    expect(failed.outcomes.map((o) => [o.row.kind, o.ok])).toEqual([
+      ["unlinked", false],
+      ["linked", false],
+    ]);
+    expect(failed.cleanups).toEqual([{ tdfp: "OLD001", spoolease: "1", tag: true }]);
+    // Nothing of this spool on the old one: nothing left to clean up.
+    expect((await applySync(plan(null), client)).cleanups).toEqual([]);
   });
 
   it("keeps a new link, without its changes, when 3DFP no longer has the spool", async () => {

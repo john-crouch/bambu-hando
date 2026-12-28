@@ -95,6 +95,17 @@ export interface LocationMapping {
   tdfp: string;
 }
 
+/**
+ * A 3DFP spool a moved link's clear didn't reach: it still names SpoolEase spool `spoolease` in its external_id. Only
+ * bambu-hando's own failed write is proof of that; the ID alone may be another console's spool.
+ */
+export interface Cleanup {
+  tdfp: string;
+  spoolease: string;
+  /** The clear was to take the spool's tag off too. */
+  tag: boolean;
+}
+
 /** What bambu-hando keeps for one 3DFP account and SpoolEase console. */
 export interface LinkBook {
   links: SpoolLink[];
@@ -102,10 +113,11 @@ export interface LinkBook {
   brandAliases: BrandAlias[];
   answers: Answer[];
   locations: LocationMapping[];
+  cleanups: Cleanup[];
 }
 
 export function emptyBook(): LinkBook {
-  return { links: [], filaments: [], brandAliases: [], answers: [], locations: [] };
+  return { links: [], filaments: [], brandAliases: [], answers: [], locations: [], cleanups: [] };
 }
 
 /** A 3DFP catalog filament id, or null for none: the API's list reads a missing filament_id as 0. */
@@ -255,6 +267,16 @@ function parseLocation(raw: unknown): LocationMapping | null {
     : null;
 }
 
+function parseCleanup(raw: unknown): Cleanup | null {
+  const cleanup = record(raw);
+  return cleanup &&
+    isText(cleanup.tdfp) &&
+    isText(cleanup.spoolease) &&
+    typeof cleanup.tag === "boolean"
+    ? { tdfp: cleanup.tdfp, spoolease: cleanup.spoolease, tag: cleanup.tag }
+    : null;
+}
+
 /** A list's entries that parse, each damaged one dropped alone; a second entry for the same `key` counts as damaged. */
 function entries<T>(
   raw: unknown,
@@ -284,6 +306,7 @@ function parseBook(book: Record<string, unknown>): StoredBook {
     brandAliases: entries(book.brandAliases, parseAlias, (alias) => alias.from),
     answers: entries(book.answers, parseAnswer),
     locations: entries(book.locations, parseLocation, (location) => location.spoolease),
+    cleanups: entries(book.cleanups, parseCleanup, (cleanup) => cleanup.tdfp),
   };
 }
 
@@ -352,6 +375,7 @@ export async function loadBook(
           brandAliases: found.brandAliases,
           answers: found.answers,
           locations: found.locations,
+          cleanups: found.cleanups,
         }
       : emptyBook(),
     warning: null,
@@ -403,6 +427,7 @@ export async function saveBook(
     brandAliases: parts.brandAliases ?? current?.brandAliases ?? [],
     answers: parts.answers ?? current?.answers ?? [],
     locations: parts.locations ?? current?.locations ?? [],
+    cleanups: parts.cleanups ?? current?.cleanups ?? [],
   };
   await writeAtomic(
     path,

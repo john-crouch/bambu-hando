@@ -159,6 +159,7 @@ describe("the page's rows", () => {
       links: [
         link({ spoolease: "9", tdfp: "Z", tag: null, agreed: { spoolease: 300, tdfp: 300 } }),
       ],
+      cleanups: [{ tdfp: "Y", spoolease: "9", tag: true }],
     });
     const rows = pageRows(result, new Map());
     expect(rows.map((row) => [row.key, rowStatus(row.row).text])).toEqual([

@@ -306,6 +306,8 @@ describe("pairing Bambu Lab spools by their tags", () => {
   });
 
   describe("a 3DFP spool a moved link left behind, its clear not gone through", () => {
+    // What the book kept of the move's failed clear.
+    const CLEANUP = { tdfp: "BBL001", spoolease: "7", tag: true };
     // The run after the move: #7 is linked to BBL002, and BBL001 still names it and holds its other side's tag.
     const nextRun = (
       oldTag: string | null | "unread" = "0E8161A3",
@@ -329,6 +331,7 @@ describe("pairing Bambu Lab spools by their tags", () => {
             agreed: { spoolease: 983, tdfp: 983 },
           }),
         ],
+        cleanups: [CLEANUP],
         ...input,
       });
 
@@ -380,7 +383,8 @@ describe("pairing Bambu Lab spools by their tags", () => {
         "leftover",
       ]);
       const elsewhere = nextRun(undefined, {
-        spoolease: [bambuSpool(), bambuSpool({ id: "8", tagId: "11111111" })],
+        // Another filament: one like it would take BBL001 by its name.
+        spoolease: [bambuSpool(), bambuSpool({ id: "8", tagId: "11111111", material: "PETG" })],
         choices: { only: new Set(["8"]) },
       });
       expect(elsewhere.rows.some((row) => row.kind === "leftover")).toBe(false);
@@ -395,33 +399,40 @@ describe("pairing Bambu Lab spools by their tags", () => {
       );
     });
 
-    it("leaves a 3DFP spool of another brand or material alone: the ID is another console's spool", () => {
-      for (const other of [{ brand: "Polymaker" }, { material: "ABS" }]) {
-        const result = plan({
-          tdfp: [
-            bambuTdSpool({ externalId: "spoolease:7", ...other }),
-            bambuTdSpool({
-              shortCode: "BBL002",
-              bambuTagId: "0E5F2EA3",
-              externalId: "spoolease:7",
-            }),
-          ],
-          links: [link({ spoolease: "7", tdfp: "BBL002", tag: "0E5F2EA3" })],
-        });
-        expect(kinds(result.rows)).toEqual(["linked", "tdfp-only"]);
-      }
+    it("needs the book's record of the failed clear: the ID alone may name another console's spool", () => {
+      // Same brand, material and ID, beside a link the book holds, and still no proof it's what this link left.
+      const result = nextRun(undefined, { cleanups: [] });
+      expect(kinds(result.rows)).toEqual(["linked", "settled"]);
+      expect(result.calls).toBe(0);
+      expect(result.cleanups).toEqual([]);
     });
 
-    it("follows only a link the book held: one matched in this run may have picked the wrong spool", () => {
-      // Both name #7, so neither is recorded; the tag picks BBL002 this run.
-      const result = plan({
-        tdfp: [
-          bambuTdSpool({ externalId: "spoolease:7", bambuTagId: null }),
-          bambuTdSpool({ shortCode: "BBL002", bambuTagId: "0E5F2EA3", externalId: "spoolease:7" }),
-        ],
-        links: [],
+    it("clears the tag only when the failed clear was to", () => {
+      expect(nextRun("unread", { cleanups: [{ ...CLEANUP, tag: false }] }).rows[1]).toEqual(
+        expect.objectContaining({ kind: "leftover", patch: { externalId: null } }),
+      );
+    });
+
+    it("keeps the record while the spool still names the ID, --only or not, and drops it once it doesn't", () => {
+      expect(nextRun().cleanups).toEqual([CLEANUP]);
+      const elsewhere = nextRun(undefined, {
+        // Another filament: one like it would take BBL001 by its name.
+        spoolease: [bambuSpool(), bambuSpool({ id: "8", tagId: "11111111", material: "PETG" })],
+        choices: { only: new Set(["8"]) },
       });
-      expect(result.rows.some((row) => row.kind === "leftover")).toBe(false);
+      expect(elsewhere.cleanups).toEqual([CLEANUP]);
+      const linked = bambuTdSpool({
+        shortCode: "BBL002",
+        bambuTagId: "0E5F2EA3",
+        externalId: "spoolease:7",
+      });
+      // Cleared some other way, gone from 3DFP, or another console's now.
+      for (const tdfp of [[bambuTdSpool({ externalId: null }), linked], [linked]]) {
+        const result = nextRun(undefined, { tdfp });
+        expect(result.rows.some((row) => row.kind === "leftover")).toBe(false);
+        expect(result.cleanups).toEqual([]);
+      }
+      expect(nextRun(undefined, { linkedElsewhere: new Set(["BBL001"]) }).cleanups).toEqual([]);
     });
 
     it("isn't planned in the run that moves the link: that run's unlink clears it", () => {
@@ -450,6 +461,7 @@ describe("pairing Bambu Lab spools by their tags", () => {
         tdfp: [bambuTdSpool({ externalId: "spoolease:7" })],
       });
       expect(unlinked.rows.some((row) => row.kind === "leftover")).toBe(false);
+      expect(unlinked.cleanups).toEqual([]);
     });
   });
 
