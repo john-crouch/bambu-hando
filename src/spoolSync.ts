@@ -114,16 +114,17 @@ function codesAgree(spool: SpoolRecord, rgb: string | null): boolean {
 }
 
 /**
- * The code after a Bambu Lab color's name ("Bambu Green (10501)"): SpoolEase adds it from its color table
- * (tag_standards.rs), and 3DFP's catalog has it too (seen live), though not every name elsewhere does.
+ * The five-digit code after a Bambu Lab color's name ("Bambu Green (10501)"): SpoolEase adds it from its color table
+ * (tag_standards.rs), and 3DFP's catalog has it too (seen live), though not every name elsewhere does. Only Bambu Lab's
+ * colors are read this way: a number after another brand's color is part of its name.
  */
-const COLOR_CODE = /\s*\((\d+)\)\s*$/;
+const COLOR_CODE = /\s*\((\d{5})\)\s*$/;
 const withoutColorCode = (name: string): string => name.replace(COLOR_CODE, "");
 /** Bambu Lab's code for a color, as SpoolEase and 3DFP both end its name: "Bambu Green (10501)". */
 const colorCode = (name: string): string | null => COLOR_CODE.exec(name)?.[1] ?? null;
 
 /**
- * The same Bambu Lab code when both names end with one: it tells "Orange (30300)" from "Orange (30301)", and outlives
+ * For a Bambu Lab spool (bambu), the same code when both names end with one: it tells "Orange (30300)" from "Orange (30301)", and outlives
  * a renamed color. Else, codes left out, the same color once squashed, with or without each side's type in front
  * ("Vivid Yellow" of type "2.0" fits "2.0 Vivid Yellow"). SpoolEase's name may also have extra words of its own, as
  * SpoolmanDB product names carry the line while 3DFP's spool list often has no type, but only when the rgb codes agree
@@ -135,14 +136,18 @@ function colorsFit(
   color: string,
   materialType: string | null,
   rgb: string | null,
+  bambu: boolean,
 ): boolean {
-  const codes = [colorCode(spool.colorName), colorCode(color)];
-  if (codes[0] && codes[1]) return codes[0] === codes[1];
-  const theirs = squash(withoutColorCode(color));
-  const ours = squash(withoutColorCode(spool.colorName));
+  const named = (name: string): string => (bambu ? withoutColorCode(name) : name);
+  if (bambu) {
+    const codes = [colorCode(spool.colorName), colorCode(color)];
+    if (codes[0] && codes[1]) return codes[0] === codes[1];
+  }
+  const theirs = squash(named(color));
+  const ours = squash(named(spool.colorName));
   if (!theirs || !ours) return false;
-  const oursNamed = [ours, squash(`${spool.subtype} ${withoutColorCode(spool.colorName)}`)];
-  const theirsNamed = [theirs, squash(`${materialType ?? ""} ${withoutColorCode(color)}`)];
+  const oursNamed = [ours, squash(`${spool.subtype} ${named(spool.colorName)}`)];
+  const theirsNamed = [theirs, squash(`${materialType ?? ""} ${named(color)}`)];
   if (theirsNamed.some((name) => oursNamed.includes(name))) return true;
   return (
     oursNamed.some((name) => theirsNamed.some((other) => name.includes(other))) &&
@@ -155,6 +160,8 @@ function colorsFit(
  * Lab tag "Bambu" (tag_standards.rs), and 3DFP the brand "Bambu Lab".
  */
 const KNOWN_BRAND_ALIASES: readonly BrandAlias[] = [{ from: "bambu", to: "bambulab" }];
+/** 3DFP's name for Bambu Lab, whose colors end with their code (see colorsFit). */
+const BAMBU_LAB = "Bambu Lab";
 
 /** A brand's spelling as compared: squashed, then through the brand aliases (see brandsThrough). */
 export type BrandOf = (name: string) => string;
@@ -184,10 +191,11 @@ export function brandsThrough(aliases: readonly BrandAlias[]): BrandOf {
 
 /** Same brand, material and color, by name. */
 export function spoolsMatch(spool: SpoolRecord, tdfp: TdfpSpool, brand: BrandOf = squash): boolean {
+  const ours = brand(spool.brand);
   return (
-    brand(spool.brand) === brand(tdfp.brand) &&
+    ours === brand(tdfp.brand) &&
     squash(spool.material) === squash(tdfp.material) &&
-    colorsFit(spool, tdfp.color, tdfp.materialType, tdfp.rgb)
+    colorsFit(spool, tdfp.color, tdfp.materialType, tdfp.rgb, ours === brand(BAMBU_LAB))
   );
 }
 
@@ -197,11 +205,13 @@ export function addCandidates(
   filaments: TdfpFilament[],
   brand: BrandOf = squash,
 ): TdfpFilament[] {
+  const ours = brand(spool.brand);
+  const bambu = ours === brand(BAMBU_LAB);
   return filaments.filter(
     (f) =>
-      brand(spool.brand) === brand(f.brandName) &&
+      ours === brand(f.brandName) &&
       squash(spool.material) === squash(f.material) &&
-      colorsFit(spool, f.color, f.materialType, f.rgb),
+      colorsFit(spool, f.color, f.materialType, f.rgb, bambu),
   );
 }
 
@@ -486,6 +496,7 @@ function linkedRow(
   how: LinkHow,
   now: Date,
   evidence: Evidence | "rest" | "any" | null = null,
+  onTdfp: string | null | undefined = undefined,
 ): SyncRow {
   const left = remainingGrams(spool);
   const weight = weightVerdict(before?.agreed ?? null, left, tdfp.remainingGrams);
@@ -499,8 +510,9 @@ function linkedRow(
   } else if (weight.kind === "agree" && left !== null) {
     agreed = { spoolease: left, tdfp: tdfp.remainingGrams };
   }
-  // Either side's tag of a Bambu Lab spool will do: only a spool's tag that isn't on 3DFP yet is sent.
-  let tag = before?.tag ?? null;
+  // Either side's tag of a Bambu Lab spool will do: only a spool's tag that isn't on 3DFP yet is sent, judged by the
+  // link's last tag, or for a new link by the tag 3DFP's spool has (onTdfp).
+  let tag = before ? before.tag : holdsTag(spool, onTdfp) ? (onTdfp ?? null) : null;
   const written = tagToWrite(spool);
   if (written && !holdsTag(spool, tag)) {
     patch.bambuTagId = written;
@@ -616,6 +628,7 @@ class Answering {
 
 /** What a sync would do, row by row: dropped links first, then SpoolEase spools by id, then 3DFP spools nothing fits. */
 export function planSync(input: SyncInput): SyncPlan {
+  const facts: PairingFacts = { tags: input.tags ?? new Map(), locations: input.locations ?? [] };
   const seById = new Map(input.spoolease.map((spool) => [spool.id, spool]));
   const tdByCode = new Map(input.tdfp.map((spool) => [spool.shortCode, spool]));
   const choices = input.choices ?? {};
@@ -964,7 +977,7 @@ export function planSync(input: SyncInput): SyncPlan {
     const filamentId = knownFilament(tdfp.filamentId);
     if (putOn(spool, filamentId) && filamentId !== null)
       answers.give("keep", keepKey(spool, tdfp, filamentId), id, input.now);
-    bySpool.set(id, linkedRow(spool, tdfp, null, "chosen", input.now));
+    bySpool.set(id, linkedRow(spool, tdfp, null, "chosen", input.now, null, tdfpTag(tdfp, facts)));
     takenCodes.add(code);
   }
   for (const [id, filamentId] of chosenAdds) {
@@ -1051,7 +1064,10 @@ export function planSync(input: SyncInput): SyncPlan {
     );
     const only = named[0];
     if (named.length !== 1 || !only) continue;
-    bySpool.set(spool.id, linkedRow(spool, only, null, "recorded", input.now));
+    bySpool.set(
+      spool.id,
+      linkedRow(spool, only, null, "recorded", input.now, null, tdfpTag(only, facts)),
+    );
     takenCodes.add(only.shortCode);
   }
 
@@ -1124,7 +1140,6 @@ export function planSync(input: SyncInput): SyncPlan {
     variantSpools.set(spool.id, variants);
   }
   // Several spools of one filament are paired by what tells them apart; --pair-any pairs the rest of a group (B2).
-  const facts: PairingFacts = { tags: input.tags ?? new Map(), locations: input.locations ?? [] };
   const pairings = pairByEvidence(open, fits, facts);
   const unpaired = () => {
     const paired = new Set([...pairings.values()].map((pair) => pair.tdfp.shortCode));
@@ -1177,7 +1192,18 @@ export function planSync(input: SyncInput): SyncPlan {
     const candidates = rest.get(spool.id) ?? [];
     const linkedTo = linkedFilament(spool);
     if (pairing) {
-      bySpool.set(spool.id, linkedRow(spool, pairing.tdfp, null, "matched", input.now, pairing.by));
+      bySpool.set(
+        spool.id,
+        linkedRow(
+          spool,
+          pairing.tdfp,
+          null,
+          "matched",
+          input.now,
+          pairing.by,
+          tdfpTag(pairing.tdfp, facts),
+        ),
+      );
     } else if (candidates.length > 0) {
       const rivals = open
         .filter(

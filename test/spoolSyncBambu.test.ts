@@ -4,8 +4,18 @@
 import { describe, expect, it } from "vitest";
 
 import { tagUids } from "../src/spoolEvidence.js";
-import { planSync, type SyncRow } from "../src/spoolSync.js";
-import { bambuFilament, bambuSpool, bambuTdSpool, kinds, link, NOW } from "./syncFixtures.js";
+import { addCandidates, planSync, type SyncRow, spoolsMatch } from "../src/spoolSync.js";
+import {
+  bambuFilament,
+  bambuSpool,
+  bambuTdSpool,
+  filament,
+  kinds,
+  link,
+  NOW,
+  sePool,
+  tdSpool,
+} from "./syncFixtures.js";
 
 const plan = (input: Partial<Parameters<typeof planSync>[0]> = {}) =>
   planSync({
@@ -132,6 +142,50 @@ describe("a spool SpoolEase read from a Bambu Lab tag", () => {
   });
 });
 
+describe("a number after another brand's color", () => {
+  const acme = { brand: "Acme", material: "PLA", subtype: "" };
+
+  it("never decides a match: Gold (2023) isn't Copper (2023)", () => {
+    const gold = sePool({ ...acme, colorName: "Gold (2023)", colorCodes: ["FFD700FF"] });
+    const copper = tdSpool({
+      brand: "Acme",
+      material: "PLA",
+      materialType: null,
+      color: "Copper (2023)",
+      rgb: "#B87333",
+    });
+    expect(spoolsMatch(gold, copper)).toBe(false);
+    const red = sePool({ ...acme, colorName: "Red (2)" });
+    expect(
+      addCandidates(red, [
+        filament({ brandName: "Acme", material: "PLA", materialType: null, color: "Blue (2)" }),
+      ]),
+    ).toEqual([]);
+  });
+
+  it("stays part of the name: Black (1) fits Black only as extra words do, when the rgb agrees", () => {
+    const plain = tdSpool({
+      brand: "Acme",
+      material: "PLA",
+      materialType: null,
+      color: "Black",
+      rgb: "#000000",
+    });
+    const grey = sePool({ ...acme, colorName: "Black (1)", colorCodes: ["808080FF"] });
+    expect(spoolsMatch(grey, plain)).toBe(false);
+    const black = sePool({ ...acme, colorName: "Black (1)", colorCodes: ["000000FF"] });
+    expect(spoolsMatch(black, plain)).toBe(true);
+  });
+
+  it("decides for Bambu Lab only when it's a five-digit code", () => {
+    const result = plan({
+      spoolease: [bambuSpool({ colorName: "Bambu Green (2023)" })],
+      filamentsFor: () => [bambuFilament({ color: "Jade White (2023)", rgb: "#FFFFFF" })],
+    });
+    expect(result.rows).toMatchObject([{ kind: "suggest", filaments: [] }]);
+  });
+});
+
 describe("pairing Bambu Lab spools by their tags", () => {
   it("pairs a 3DFP spool holding the side SpoolEase never read", () => {
     const result = plan({
@@ -139,6 +193,21 @@ describe("pairing Bambu Lab spools by their tags", () => {
       tdfp: [bambuTdSpool({ bambuTagId: "0E5F2EA3" })],
     });
     expect(pairs(result.rows)).toEqual(["7=BBL001"]);
+  });
+
+  it("writes no tag to a 3DFP spool that already holds one of the spool's, and remembers that one", () => {
+    const result = plan({ tdfp: [bambuTdSpool({ bambuTagId: "0E5F2EA3" })] });
+    expect(result.rows).toMatchObject([
+      {
+        kind: "linked",
+        how: "matched",
+        patch: null,
+        after: { tag: "0E5F2EA3" },
+      },
+    ]);
+    const read = plan({ tdfp: [bambuTdSpool()], tags: new Map([["BBL001", "0E5F2EA3"]]) });
+    expect(read.rows[0]).toMatchObject({ kind: "linked", after: { tag: "0E5F2EA3" } });
+    expect(read.rows[0]?.kind === "linked" && read.rows[0].patch?.bambuTagId).toBeFalsy();
   });
 
   it("pairs by either side's tag, as 3DFP's spool list names it too", () => {
