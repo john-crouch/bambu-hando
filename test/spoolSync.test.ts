@@ -776,6 +776,32 @@ describe("applySync", () => {
     expect(result.filaments).toEqual([filamentLink()]);
   });
 
+  it("clears what a moved link left behind, and keeps the link as it is when that fails", async () => {
+    const plan = (leftBehind: string) =>
+      planSync({
+        spoolease: [sePool()],
+        tdfp: [tdSpool(), tdSpool({ shortCode: leftBehind, externalId: "spoolease:1" })],
+        links: [link()],
+        now: NOW,
+        filamentsFor: () => [],
+      });
+    server.spools.push(serverSpool({ short_code: "OLD001", external_id: "spoolease:1" }));
+    const cleared = await applySync(plan("OLD001"), client);
+    expect(cleared.outcomes.map((o) => [o.row.kind, o.ok])).toEqual([
+      ["linked", true],
+      ["leftover", true],
+    ]);
+    expect(server.spools.find((spool) => spool.short_code === "OLD001")?.external_id).toBeNull();
+    expect(cleared.links.map((l) => `${l.spoolease}=${l.tdfp}`)).toEqual(["1=ABC123"]);
+
+    const failed = await applySync(plan("GONE01"), client);
+    expect(failed.outcomes.map((o) => [o.row.kind, o.error])).toEqual([
+      ["linked", null],
+      ["leftover", "3DFilamentProfiles: Spool not found (not_found)"],
+    ]);
+    expect(failed.links.map((l) => `${l.spoolease}=${l.tdfp}`)).toEqual(["1=ABC123"]);
+  });
+
   it("keeps a new link, without its changes, when 3DFP no longer has the spool", async () => {
     server.spools = [];
     const plan = planSync({

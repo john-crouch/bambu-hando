@@ -500,6 +500,15 @@ function rowLines(row: SyncRow): string[] {
         `${row.tdfp.shortCode} ${tdName(row.tdfp)}: set to 0 g and its SpoolEase ID cleared (an earlier sync's update of it didn't go through)`,
       ),
     ];
+  if (row.kind === "leftover") {
+    const cleared = "bambuTagId" in row.patch ? "and its tag cleared" : "cleared";
+    return [
+      labelled(
+        "Clean up",
+        `${row.tdfp.shortCode} ${tdName(row.tdfp)}: SpoolEase ID #${row.spoolease} ${cleared}, #${row.spoolease} is linked to ${row.of} now (an earlier sync's update of it didn't go through)`,
+      ),
+    ];
+  }
   return [
     labelled(
       "3DFP only",

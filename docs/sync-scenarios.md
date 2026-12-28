@@ -99,6 +99,7 @@ Version 1 books are migrated on first read; nothing in them is lost.
 | C7 | SpoolEase reuses a deleted spool's ID | Unknown | A different `added_time` under a linked ID is a different spool: the old one follows C3, the new one is matched as new |
 | C8 | Catalog merge or renamed color | Links survive | Unchanged |
 | C9 | Link book lost | Rebuilt from `external_id` | Unchanged (filament links rebuild from the spool links on the next run) |
+| C10 | A link moves to another 3DFP spool and the old one's update fails | The old spool keeps the SpoolEase ID and tag, shown as a duplicate | A `leftover` row on the next run: its ID cleared, and the tag when it's the spool's (or unread and its list names none or the spool's). Not when another console's book links it, nor when it's used up (C3's 0 g row finishes it) |
 
 ## D. Fields
 

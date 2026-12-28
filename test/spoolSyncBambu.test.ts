@@ -2,9 +2,9 @@
 // ABOUTME: Brand "Bambu" is 3DFP's "Bambu Lab", a color's Bambu Lab code decides when both sides name it, and a spool's two tags are one spool.
 
 import { describe, expect, it } from "vitest";
-
 import { tagUids } from "../src/spoolEvidence.js";
 import { addCandidates, planSync, type SyncRow, spoolsMatch } from "../src/spoolSync.js";
+import { planSignature } from "../src/spoolSyncSession.js";
 import {
   bambuFilament,
   bambuSpool,
@@ -302,6 +302,105 @@ describe("pairing Bambu Lab spools by their tags", () => {
     expect(moved(undefined, new Map([["BBL001", null]])).rows[0]).toMatchObject({
       kind: "unlinked",
       patch: null,
+    });
+  });
+
+  describe("a 3DFP spool a moved link left behind, its clear not gone through", () => {
+    // The run after the move: #7 is linked to BBL002, and BBL001 still names it and holds its other side's tag.
+    const nextRun = (
+      oldTag: string | null | "unread" = "0E8161A3",
+      input: Partial<Parameters<typeof planSync>[0]> = {},
+      listed?: string,
+    ) =>
+      plan({
+        tdfp: [
+          bambuTdSpool({
+            externalId: "spoolease:7",
+            ...(oldTag === "unread" ? {} : { bambuTagId: oldTag }),
+            ...(listed === undefined ? {} : { spoolProperties: { bambu_tag_uid: listed } }),
+          }),
+          bambuTdSpool({ shortCode: "BBL002", bambuTagId: "0E5F2EA3", externalId: "spoolease:7" }),
+        ],
+        links: [
+          link({
+            spoolease: "7",
+            tdfp: "BBL002",
+            tag: "0E5F2EA3",
+            agreed: { spoolease: 983, tdfp: 983 },
+          }),
+        ],
+        ...input,
+      });
+
+    it("clears its SpoolEase ID and the spool's tag, instead of calling it a duplicate", () => {
+      const result = nextRun();
+      expect(kinds(result.rows)).toEqual(["linked", "leftover"]);
+      expect(result.rows[1]).toEqual({
+        kind: "leftover",
+        tdfp: expect.objectContaining({ shortCode: "BBL001" }),
+        spoolease: "7",
+        of: "BBL002",
+        patch: { externalId: null, bambuTagId: null },
+      });
+      expect(result.calls).toBe(1);
+    });
+
+    it("clears an unread tag too, and leaves one known to be another spool's", () => {
+      expect(nextRun("unread").rows[1]).toMatchObject({
+        patch: { externalId: null, bambuTagId: null },
+      });
+      const other = nextRun("99999999").rows[1];
+      expect(other).toMatchObject({ kind: "leftover", patch: { externalId: null } });
+      expect(other?.kind === "leftover" && "bambuTagId" in other.patch).toBe(false);
+      // Unread, the tag 3DFP's list names decides.
+      expect(nextRun("unread", {}, "0E8161A3").rows[1]).toMatchObject({
+        patch: { externalId: null, bambuTagId: null },
+      });
+      const listedOther = nextRun("unread", {}, "99999999").rows[1];
+      expect(listedOther?.kind === "leftover" && "bambuTagId" in listedOther.patch).toBe(false);
+      const none = nextRun(null).rows[1];
+      expect(none?.kind === "leftover" && "bambuTagId" in none.patch).toBe(false);
+    });
+
+    it("leaves it to another console that links it: the ID is that console's spool", () => {
+      const result = nextRun(undefined, { linkedElsewhere: new Set(["BBL001"]) });
+      expect(result.rows.some((row) => row.kind === "leftover")).toBe(false);
+    });
+
+    it("leaves a used-up one to be finished off", () => {
+      const result = nextRun(undefined, {
+        answers: [{ kind: "used-up", key: "tdfp:BBL001", at: NOW.toISOString() }],
+      });
+      expect(kinds(result.rows)).toEqual(["linked", "zero"]);
+    });
+
+    it("is about the SpoolEase spool it names, so --only takes it along or leaves it", () => {
+      expect(kinds(nextRun(undefined, { choices: { only: new Set(["7"]) } }).rows)).toEqual([
+        "linked",
+        "leftover",
+      ]);
+      const elsewhere = nextRun(undefined, {
+        spoolease: [bambuSpool(), bambuSpool({ id: "8", tagId: "11111111" })],
+        choices: { only: new Set(["8"]) },
+      });
+      expect(elsewhere.rows.some((row) => row.kind === "leftover")).toBe(false);
+    });
+
+    it("counts in what a plan writes, so a plan read again without it isn't taken as the one shown", () => {
+      const shown = planSignature(nextRun());
+      expect(planSignature(nextRun())).toBe(shown);
+      expect(planSignature(nextRun(null))).not.toBe(shown);
+      expect(planSignature(nextRun(undefined, { linkedElsewhere: new Set(["BBL001"]) }))).not.toBe(
+        shown,
+      );
+    });
+
+    it("is nothing to clear when its spool isn't linked to another one", () => {
+      const unlinked = nextRun(undefined, {
+        links: [],
+        tdfp: [bambuTdSpool({ externalId: "spoolease:7" })],
+      });
+      expect(unlinked.rows.some((row) => row.kind === "leftover")).toBe(false);
     });
   });
 

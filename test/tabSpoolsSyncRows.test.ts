@@ -152,6 +152,30 @@ describe("the page's rows", () => {
     ]);
   });
 
+  it("shows a 3DFP spool a moved link left behind as its own change, cleared of the spool's ID", () => {
+    const result = plan({
+      spoolease: [se("9", 300)],
+      tdfp: [td("Z", 300), td("Y", 300, { externalId: "spoolease:9", bambuTagId: null })],
+      links: [
+        link({ spoolease: "9", tdfp: "Z", tag: null, agreed: { spoolease: 300, tdfp: 300 } }),
+      ],
+    });
+    const rows = pageRows(result, new Map());
+    expect(rows.map((row) => [row.key, rowStatus(row.row).text])).toEqual([
+      ["tdfp:Y", "clean up"],
+      ["spool:9", "in step"],
+    ]);
+    expect(rowDetail(rows[0]?.row as SyncRow, null)).toEqual([
+      { label: "3DFP", value: "Y SUNLU PETG 2.0 Vivid Yellow" },
+      { label: "", value: "300 g" },
+      {
+        label: "Change",
+        value:
+          "SpoolEase ID #9 cleared, #9 is linked to Z now: an earlier sync's update didn't go through",
+      },
+    ]);
+  });
+
   it("shows a question's evidence and the answer it still needs", () => {
     const [first] = plan().rows;
     expect(rowDetail(first as SyncRow, null)).toEqual([

@@ -334,6 +334,11 @@ export type SyncRow =
    * sync's update of it didn't go through (a replacement's old spool, say).
    */
   | { kind: "zero"; tdfp: TdfpSpool; patch: SpoolPatch }
+  /**
+   * Clears what a 3DFP spool still holds of a SpoolEase spool now linked to another one (`of`): its ID, and the tag
+   * when it's that spool's or unread. An earlier sync's update of it, as the link moved, didn't go through.
+   */
+  | { kind: "leftover"; tdfp: TdfpSpool; spoolease: string; of: string; patch: SpoolPatch }
   /** A question: the 3DFP spool this one was linked to was deleted, with filament left on SpoolEase's. */
   | { kind: "tdfp-deleted"; spool: SpoolRecord; grams: number | null }
   /**
@@ -450,7 +455,12 @@ export class SyncPlanError extends Error {}
 /** The calls applying these rows takes: their 3DFP updates go up to MAX_BULK_UPDATES a call, each add (tag included) one. */
 export function planCalls(rows: SyncRow[]): number {
   const updates = rows.filter(
-    (row) => (row.kind === "linked" || row.kind === "unlinked" || row.kind === "zero") && row.patch,
+    (row) =>
+      (row.kind === "linked" ||
+        row.kind === "unlinked" ||
+        row.kind === "zero" ||
+        row.kind === "leftover") &&
+      row.patch,
   ).length;
   const adds = rows.filter((row) => row.kind === "add").length;
   // A replacement's add, then its own update of the old spool once the add went through.
@@ -465,6 +475,7 @@ function rowChanges(row: SyncRow): boolean {
     row.kind === "replace" ||
     row.kind === "unlinked" ||
     row.kind === "zero" ||
+    row.kind === "leftover" ||
     (row.kind === "settled" && row.answered)
   );
 }
@@ -568,6 +579,8 @@ function rowSpool(row: SyncRow): string | null {
     case "unlinked":
     case "spoolease-deleted":
       return row.link.spoolease;
+    case "leftover":
+      return row.spoolease;
     case "tdfp-only":
     case "zero":
       return null;
@@ -1260,10 +1273,41 @@ export function planSync(input: SyncInput): SyncPlan {
     .filter((row): row is SyncRow => row !== undefined);
   // A 3DFP spool alone holding a linked spool's tag is that spool entered twice: either side's tag of a Bambu Lab spool.
   const linkedRows = spoolRows.filter((row) => row.kind === "linked");
+  // One still naming a SpoolEase spool linked to another is what a moved link left, its clear not gone through: the ID
+  // is cleared, and the tag unless it's known to be another. Not one another console links (the ID is that console's
+  // spool), nor a used-up one, which is finished off.
+  const leftover = (tdfp: TdfpSpool): SyncRow | null => {
+    const linked = linkedRows.find(
+      (row) =>
+        tdfp.externalId === externalIdFor(row.spool.id) && row.tdfp.shortCode !== tdfp.shortCode,
+    );
+    if (
+      !linked ||
+      unlinkedCodes.has(tdfp.shortCode) ||
+      input.linkedElsewhere?.has(tdfp.shortCode) ||
+      answers.has("used-up", tdfpKey(tdfp.shortCode))
+    )
+      return null;
+    // Unread, the tag 3DFP's list names decides; none named, it's taken as the spool's, as the link last left it.
+    const onTdfp = tdfpTag(tdfp, facts);
+    const held = onTdfp === undefined ? propertiesTag(tdfp) : onTdfp;
+    const patch: SpoolPatch = { externalId: null };
+    if ((onTdfp === undefined && held === null) || holdsTag(linked.spool, held))
+      patch.bambuTagId = null;
+    return {
+      kind: "leftover",
+      tdfp,
+      spoolease: linked.spool.id,
+      of: linked.tdfp.shortCode,
+      patch,
+    };
+  };
   // One whose link this run drops isn't: the tag it holds may be one that link left there.
   const tdfpOnly: SyncRow[] = freeTdfp
     .filter((tdfp) => !claimed.has(tdfp.shortCode))
     .map((tdfp): SyncRow => {
+      const left = leftover(tdfp);
+      if (left) return left;
       const twin = linkedRows.find(
         (row) =>
           !unlinkedCodes.has(tdfp.shortCode) &&
@@ -1384,7 +1428,7 @@ export interface AppliedSync {
 }
 
 type LinkedRow = Extract<SyncRow, { kind: "linked" }>;
-type UpdateRow = Extract<SyncRow, { kind: "linked" | "unlinked" | "zero" }> & {
+type UpdateRow = Extract<SyncRow, { kind: "linked" | "unlinked" | "zero" | "leftover" }> & {
   patch: SpoolPatch;
 };
 type AddRow = Extract<SyncRow, { kind: "add" | "replace" }>;
@@ -1428,7 +1472,7 @@ export async function applySync(
   const keptOnFailure = (row: UpdateRow): SpoolLink | null =>
     row.kind === "linked"
       ? unsentLink(row)
-      : row.kind === "zero"
+      : row.kind === "zero" || row.kind === "leftover"
         ? null
         : row.reason === "asked" ||
             row.reason === "spoolease-gone" ||
@@ -1438,7 +1482,10 @@ export async function applySync(
           : null;
   const pending = plan.rows.filter(
     (row): row is UpdateRow =>
-      (row.kind === "linked" || row.kind === "unlinked" || row.kind === "zero") &&
+      (row.kind === "linked" ||
+        row.kind === "unlinked" ||
+        row.kind === "zero" ||
+        row.kind === "leftover") &&
       row.patch !== null,
   );
   // An update the API would refuse fails alone, without a call, instead of failing its whole batch.

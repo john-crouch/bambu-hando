@@ -326,6 +326,8 @@ export function planSignature(plan: SyncPlan): string {
         return [row.kind, row.link.spoolease, row.link.tdfp, row.reason, row.patch];
       case "zero":
         return [row.kind, row.tdfp.shortCode, row.patch];
+      case "leftover":
+        return [row.kind, row.tdfp.shortCode, row.spoolease, row.patch];
       default:
         return null;
     }
@@ -343,6 +345,7 @@ export function outcomeTarget(row: SyncRow): string {
     case "replace":
       return `#${row.spool.id} ↔ ${row.old.shortCode}`;
     case "zero":
+    case "leftover":
       return row.tdfp.shortCode;
     case "unlinked":
       return `#${row.link.spoolease} ↔ ${row.link.tdfp}`;
