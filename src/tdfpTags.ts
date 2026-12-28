@@ -79,7 +79,7 @@ export interface TagReads {
 }
 
 /** Errors about the account or the connection, which every other read would meet too. */
-const stopsReading = (err: unknown): boolean =>
+export const stopsReading = (err: unknown): boolean =>
   err instanceof QuotaError ||
   (err instanceof FilamentProfilesError &&
     (err.status === null || [401, 402, 408, 429].includes(err.status)));

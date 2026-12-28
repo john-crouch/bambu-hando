@@ -372,12 +372,45 @@ describe("bambu-hando 3dfp sync", () => {
     expect(writes()).toHaveLength(before);
   });
 
+  const searches = () => tdfp.requests.filter((r) => r.path === "/api/v1/filaments");
+
+  it("searches 3DFP for a spool's line when nothing in the catalog fits it, and offers to add it", async () => {
+    tdfp.spools = [];
+    const first = await sync("--dry-run");
+    expect(first.stdout).toContain(
+      'Searched 3DFP for "Sunlu PETG", which nothing in the catalog fit (1 API call): 1 filament.\n',
+    );
+    expect(first.stdout).toContain(
+      "Add       #1 Sunlu PETG 2.0 Vivid Yellow to 3DFP as #101 Sunlu PETG Vivid Yellow at 564 g, with its tag",
+    );
+    const { code } = await sync("--yes");
+    expect(code).toBe(0);
+    expect(searches()).toHaveLength(1);
+    expect(writes()).toEqual([
+      [
+        "POST",
+        "/api/v1/my/spools",
+        {
+          filament_id: 101,
+          remaining_grams: 564,
+          bambu_tag_id: "04A1B2C3D4E5F6",
+          external_id: "spoolease:1",
+        },
+      ],
+    ]);
+  });
+
   it("offers to add a SpoolEase spool to 3DFP once the catalog knows its filament", async () => {
     tdfp.spools = [];
+    tdfp.filaments = [serverFilament({ id: 102, color: "Black", rgb: "#000000" })];
     const first = await sync("--dry-run");
     expect(first.stdout).toContain(
       'Choose    #1 Sunlu PETG 2.0 Vivid Yellow: not on 3DFP, and no catalog filament fits: find it with `bambu-hando 3dfp search --online "Sunlu PETG 2.0 Vivid Yellow"`, then --add 1=<filament>',
     );
+    expect((await sync("--dry-run")).stdout).not.toContain("Searched 3DFP");
+    expect(searches()).toHaveLength(1);
+
+    tdfp.filaments = [serverFilament()];
 
     expect(
       (await main(["3dfp", "search", "--online", "Sunlu PETG Vivid Yellow"], {

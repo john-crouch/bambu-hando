@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { configDir } from "../src/paths.js";
 import {
   type FilamentProfilesServer,
+  serverFilament,
   serverSpool,
   startFilamentProfilesServer,
   TEST_API_KEY,
@@ -141,6 +142,62 @@ describe("bambu-hando 3dfp sync (binary)", () => {
     expect(JSON.parse(saved).books[0].links).toMatchObject([{ spoolease: "1", tdfp: "ABC123" }]);
     expect(output() + saved).not.toContain(TEST_API_KEY);
     expect(output() + saved).not.toContain(TEST_SECURITY_KEY);
+  });
+
+  it("adds a spool read from a Bambu Lab tag to 3DFP, finding its filament online", async () => {
+    tdfp.spools = [];
+    tdfp.filaments = [
+      serverFilament({
+        id: 501,
+        brand_key: "bambu-lab",
+        brand_name: "Bambu Lab",
+        material_key: "pla",
+        material: "PLA",
+        material_type_key: "basic",
+        material_type: "Basic",
+        color: "Bambu Green",
+        rgb: "#00AE42",
+      }),
+    ];
+    // As a real console keeps it: both of the spool's tags, no core weight, Bambu Lab as its origin.
+    spoolease.spools = [
+      {
+        id: "7",
+        tag_id: "0E8161A3;0E5F2EA3",
+        material_type: "PLA",
+        material_subtype: "Basic",
+        color_name: "Bambu Green (10501)",
+        color_code: "00AE42FF",
+        brand: "Bambu",
+        weight_advertised: "1000",
+        weight_core: "250",
+        weight_new: "1233",
+        weight_current: "1233",
+        slicer_filament: "GFA00",
+        added_time: "1798426415",
+        data_origin: "Bambu Lab",
+        tag_type: "Bambu Lab",
+      },
+    ];
+    const { type, output, exited } = await asked();
+    expect(output()).toContain(
+      'Searched 3DFP for "Bambu PLA Basic", which nothing in the catalog fit (1 API call): 1 filament.',
+    );
+    expect(output()).toMatch(/Add {7}#7 .+ to 3DFP as #501 .+ at 983 g, with its tag/);
+    type("y\r");
+    expect(await exited).toBe(0);
+    expect(writes().map((r) => [r.method, r.path, r.body])).toEqual([
+      [
+        "POST",
+        "/api/v1/my/spools",
+        {
+          filament_id: 501,
+          remaining_grams: 983,
+          bambu_tag_id: "0E8161A3",
+          external_id: "spoolease:7",
+        },
+      ],
+    ]);
   });
 
   it("writes nothing on ctrl+c", async () => {

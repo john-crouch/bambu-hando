@@ -106,6 +106,18 @@ describe("the 3DFP sync page's commands", () => {
     expect((await read()).calls).toBe(0);
   });
 
+  it("searches 3DFP for a spool nothing in the catalog fits, counting and noting the search", async () => {
+    tdfp.spools = [];
+    const ready = (await read()) as Awaited<ReturnType<typeof read>> & { notes: string[] };
+    expect(ready.plan.rows).toMatchObject([{ kind: "add", filamentId: 101 }]);
+    expect(ready.calls).toBe(2);
+    expect(ready.notes).toEqual([
+      'Searched 3DFP for "Sunlu PETG", which nothing in the catalog fit (1 API call): 1 filament.',
+    ]);
+    // Searched once: the catalog now fits it.
+    expect((await read()).calls).toBe(0);
+  });
+
   it("reads 3DFP's changes since the cached list when asked to read again (r)", async () => {
     await read();
     const calls = tdfp.requests.length;

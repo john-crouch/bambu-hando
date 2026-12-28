@@ -1,8 +1,10 @@
 // ABOUTME: What `bambu-hando 3dfp sync` and the TUI's 3DFP sync page share: reading both sides and the link book, planning
 // ABOUTME: (reading the 3DFP tags a plan needs, a call each), and applying a plan, then saving the links it leaves.
 
-import type { QuotaState } from "./apiQuota.js";
-import type { FilamentCatalog } from "./filamentCatalog.js";
+import { QuotaError, type QuotaState } from "./apiQuota.js";
+import { errorMessage } from "./errors.js";
+import { type FilamentCatalog, STALE_AFTER_DAYS } from "./filamentCatalog.js";
+import { searchOnline } from "./filamentCatalogSync.js";
 import type { TdfpSpool } from "./filamentProfiles.js";
 import { forgetSpools, mySpools } from "./filamentProfilesCache.js";
 import type { FilamentProfilesConnection } from "./filamentProfilesConnect.js";
@@ -20,7 +22,7 @@ import {
   type SyncRow,
 } from "./spoolSync.js";
 import { checkKey } from "./sync.js";
-import { cachedTags, readTags, type TagReads } from "./tdfpTags.js";
+import { cachedTags, readTags, stopsReading, type TagReads } from "./tdfpTags.js";
 
 /** Catalog filaments looked at for one spool: the planner keeps those that fit. */
 const CATALOG_LOOKUP = 1000;
@@ -108,28 +110,139 @@ export function planWith(
   });
 }
 
+/** Online catalog searches a sync makes at most: the rest wait for the next run. */
+export const MAX_CATALOG_SEARCHES = 5;
+
+/** The longest q 3DFP's filament search takes. */
+const MAX_QUERY = 100;
+
+/** What 3DFP is searched for when nothing in the catalog fits a spool: its brand, material and type, never its color. */
+export const catalogQuery = (spool: SpoolRecord): string =>
+  [spool.brand, spool.material, spool.subtype]
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(" ")
+    .slice(0, MAX_QUERY)
+    .trim();
+
+export interface CatalogSearches {
+  /** The words searched, in order. */
+  queries: string[];
+  /** Calls made, failed ones included. */
+  calls: number;
+  /** Filaments the searches brought into the catalog. */
+  found: number;
+  failed: number;
+  /** Searches not made this run: past the cap, or after searching stopped. */
+  left: number;
+  /** Why searching stopped: the quota, the key or access, or no answer. */
+  stopped: string | null;
+}
+
 /**
- * Plans, and when spools of one filament nothing else tells apart need their 3DFP tags (A2), reads them (a call each,
- * at most MAX_TAG_READS) into the basis and plans again. reads is null when no tag was needed.
+ * Searches 3DFP once for each line (brand, material and type) of the spools nothing in the catalog fits, at most
+ * MAX_CATALOG_SEARCHES, each remembered so it's made again only once STALE_AFTER_DAYS old. Null when none is due.
  */
-export async function planReadingTags(
+async function searchUnfitted(
+  api: FilamentProfilesConnection,
+  plan: SyncPlan,
+  catalog: FilamentCatalog,
+  now: Date,
+): Promise<CatalogSearches | null> {
+  const fresh = (query: string): boolean => {
+    const at = catalog.searchedAt(query);
+    return at !== null && now.getTime() - at.getTime() < STALE_AFTER_DAYS * 86_400_000;
+  };
+  const due = [
+    ...new Set(
+      plan.rows.flatMap((row) =>
+        row.kind === "suggest" && !row.filaments.length ? [catalogQuery(row.spool)] : [],
+      ),
+    ),
+  ].filter((query) => query && !fresh(query));
+  if (!due.length) return null;
+  const searches: CatalogSearches = {
+    queries: [],
+    calls: 0,
+    found: 0,
+    failed: 0,
+    left: due.length,
+    stopped: null,
+  };
+  for (const query of due.slice(0, MAX_CATALOG_SEARCHES)) {
+    try {
+      // The quota is checked before the call: a QuotaError makes none.
+      const page = await searchOnline(
+        { client: api.client, catalog, ledger: api.ledger, now: () => now },
+        { q: query, limit: 50 },
+      );
+      catalog.saveSearch(query, now);
+      searches.found += page.filaments.length;
+    } catch (err) {
+      if (err instanceof QuotaError) {
+        searches.stopped = errorMessage(err);
+        break;
+      }
+      searches.failed += 1;
+      if (stopsReading(err)) searches.stopped = errorMessage(err);
+    }
+    searches.calls += 1;
+    searches.left -= 1;
+    searches.queries.push(query);
+    if (searches.stopped) break;
+  }
+  return searches;
+}
+
+/**
+ * Plans; searches 3DFP for spools nothing in the catalog fits and plans again; then, when spools of one filament
+ * nothing else tells apart need their 3DFP tags (A2), reads them (a call each, at most MAX_TAG_READS) into the basis
+ * and plans again. searches and reads are null when none was needed.
+ */
+export async function planWithCalls(
   api: FilamentProfilesConnection,
   basis: SyncBasis,
   choices: SyncChoices,
   catalog: FilamentCatalog,
   now: Date,
-): Promise<{ plan: SyncPlan; reads: TagReads | null }> {
-  const plan = planWith(basis, choices, catalog, now);
-  if (!plan.tagReads.length) return { plan, reads: null };
+): Promise<{ plan: SyncPlan; reads: TagReads | null; searches: CatalogSearches | null }> {
+  const first = planWith(basis, choices, catalog, now);
+  const searches = await searchUnfitted(api, first, catalog, now);
+  const plan = searches?.found ? planWith(basis, choices, catalog, now) : first;
+  if (!plan.tagReads.length) return { plan, reads: null, searches };
   const reads = await readTags(api.client, plan.tagReads, {
     account: api.account,
     spools: basis.tdfp,
   });
   for (const [code, tag] of reads.tags) basis.tags.set(code, tag);
-  return { plan: reads.tags.size ? planWith(basis, choices, catalog, now) : plan, reads };
+  return {
+    plan: reads.tags.size ? planWith(basis, choices, catalog, now) : plan,
+    reads,
+    searches,
+  };
 }
 
 const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+/** What searching 3DFP did, for people: the words and calls, why it stopped, what's left for the next run. */
+export function searchNoteLines(searches: CatalogSearches | null): string[] {
+  if (!searches) return [];
+  const notes: string[] = [];
+  if (searches.calls) {
+    const failed = searches.failed ? `, ${searches.failed} failed` : "";
+    const words = searches.queries.map((query) => `"${query}"`).join(", ");
+    notes.push(
+      `Searched 3DFP for ${words}, which nothing in the catalog fit (${plural(searches.calls, "API call")}${failed}): ${plural(searches.found, "filament")}.`,
+    );
+  }
+  if (searches.stopped)
+    notes.push(`Not searched: ${searches.stopped}. The spools below stay unmatched.`);
+  else if (searches.left)
+    notes.push(
+      `${searches.left} more ${searches.left === 1 ? "search" : "searches"} on the next run.`,
+    );
+  return notes;
+}
 
 /** What reading tags did, for people: the reads and calls, why they stopped, what's left for the next run. */
 export function tagNoteLines(reads: TagReads | null): string[] {

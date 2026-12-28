@@ -73,6 +73,7 @@ create table if not exists fills (
   truncated integer not null,
   updated_at text not null
 );
+create table if not exists searches (query text primary key, at text not null);
 `;
 
 type Row = Record<string, unknown>;
@@ -80,6 +81,9 @@ type Row = Record<string, unknown>;
 const searchName = (f: TdfpFilament): string =>
   [f.brandName, f.material, f.materialType, f.color].filter(Boolean).join(" ").toLowerCase();
 const escapeLike = (word: string): string => word.replace(/[\\%_]/g, (c) => `\\${c}`);
+/** A search's words as remembered: lower case, single spaces. */
+const searchKey = (query: string): string =>
+  query.toLowerCase().split(/\s+/).filter(Boolean).join(" ");
 
 function summaryOf(filament: TdfpFilament): TdfpFilament {
   const {
@@ -241,6 +245,22 @@ export class FilamentCatalog {
   fill(key: string): FillProgress | null {
     const row = this.db.prepare("select * from fills where key = ?").get(key) as Row | undefined;
     return row ? fillProgress(row) : null;
+  }
+
+  /** When the API was last searched for these words (searchOnline's q); null when never. */
+  searchedAt(query: string): Date | null {
+    const row = this.db.prepare("select at from searches where query = ?").get(searchKey(query)) as
+      | Row
+      | undefined;
+    return row ? new Date(String(row.at)) : null;
+  }
+
+  saveSearch(query: string, at: Date): void {
+    this.db
+      .prepare(
+        "insert into searches (query, at) values (?, ?) on conflict (query) do update set at = excluded.at",
+      )
+      .run(searchKey(query), at.toISOString());
   }
 
   fills(): FillProgress[] {

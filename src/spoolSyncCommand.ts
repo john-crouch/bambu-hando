@@ -35,9 +35,10 @@ import {
   applyPlan,
   EVIDENCE_WHY,
   outcomeTarget,
-  planReadingTags,
+  planWithCalls,
   quotaLeft,
   readSyncBasis,
+  searchNoteLines,
   seName,
   spoolFacts,
   tagNoteLines,
@@ -567,12 +568,13 @@ async function planAndApply(
 
   const catalog = FilamentCatalog.open();
   let plan: SyncPlan;
-  // Spools of one filament nothing else tells apart: their 3DFP tags are read (a call each), then planned again (A2).
+  // Spools nothing in the catalog fits: 3DFP is searched for their lines (a call each), then planned again. Spools of
+  // one filament nothing else tells apart: their 3DFP tags are read (a call each), then planned again (A2).
   let tagNotes: string[];
   try {
-    const planned = await planReadingTags(api, basis, choices, catalog, new Date());
+    const planned = await planWithCalls(api, basis, choices, catalog, new Date());
     plan = planned.plan;
-    tagNotes = tagNoteLines(planned.reads);
+    tagNotes = [...searchNoteLines(planned.searches), ...tagNoteLines(planned.reads)];
   } finally {
     catalog.close();
   }

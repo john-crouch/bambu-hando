@@ -184,6 +184,18 @@ describe("FilamentCatalog", () => {
     expect(catalog.stats()).toMatchObject({ completeBrands: 1 });
   });
 
+  it("remembers when a search was made, whatever its case and spacing, across opens", () => {
+    expect(catalog.searchedAt("Bambu PLA Basic")).toBeNull();
+    catalog.saveSearch("Bambu PLA Basic", T0);
+    catalog.saveSearch("Sunlu PETG", T0);
+    catalog.saveSearch("sunlu  petg ", days(1));
+    catalog.close();
+    catalog = FilamentCatalog.open(path);
+    expect(catalog.searchedAt(" bambu pla  basic")).toEqual(T0);
+    expect(catalog.searchedAt("Sunlu PETG")).toEqual(days(1));
+    expect(catalog.fills()).toEqual([]);
+  });
+
   it("lists the material keys its filaments use, for one brand or all", () => {
     catalog.saveSummaries(
       [
