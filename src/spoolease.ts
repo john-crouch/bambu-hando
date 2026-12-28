@@ -67,6 +67,9 @@ export interface SpoolRecord {
 /** data_origin of a spool SpoolEase made from a Bambu Lab RFID tag (tag_standards.rs BAMBULAB_TAG_TYPE). */
 export const BAMBU_LAB_ORIGIN = "Bambu Lab";
 
+/** The color name SpoolEase gives a Bambu Lab tag spool its color table has no row for: no name at all. */
+export const UNNAMED_COLOR = "(Fill Color-Name Manually)";
+
 /** A row of SpoolEase's custom-filaments CSV: code,name,nozzle_temp_low,nozzle_temp_high,material. */
 export interface CustomFilament {
   name: string;

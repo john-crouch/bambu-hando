@@ -12,6 +12,7 @@ import { FilamentCatalog } from "../src/filamentCatalog.js";
 import { FilamentProfilesClient } from "../src/filamentProfiles.js";
 import type { FilamentProfilesConnection } from "../src/filamentProfilesConnect.js";
 import { linksPath, loadBook } from "../src/spoolLinks.js";
+import { SyncPlanError } from "../src/spoolSync.js";
 import {
   applyPlan,
   MAX_CATALOG_SEARCHES,
@@ -134,6 +135,7 @@ describe("the spool sync session", () => {
   afterEach(async () => {
     catalog.close();
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     await tdfp.close();
     await spoolease.close();
   });
@@ -364,11 +366,51 @@ describe("the spool sync session", () => {
       expect(catalog.searchedAt("Bambu PLA Basic")).toBeNull();
     });
 
-    it("never searches for a spool nothing could fit: no brand, material or color name", async () => {
+    it("stops at an answer that isn't 3DFP's, and searches the line again next run", async () => {
+      spoolease.spools = [bambuSeSpool(), bambuSeSpool({ id: "8", material_subtype: "Matte" })];
+      tdfp.replies["/api/v1/filaments"] = {
+        status: 302,
+        body: "",
+        headers: { location: "/login" },
+      };
+      const { searches: done } = await planWithCalls(
+        api,
+        await readSyncBasis(api, connection()),
+        {},
+        catalog,
+        NOW,
+      );
+      expect(searches()).toHaveLength(1);
+      expect(done).toMatchObject({ calls: 1, failed: 1, left: 2 });
+      expect(done?.stopped).toBeTruthy();
+      expect(catalog.searchedAt("Bambu PLA Basic")).toBeNull();
+    });
+
+    it("lets an error planning again reach the caller, not taking it for a refused search", async () => {
+      // More pages than one, so the search plans again to see whether to read on.
+      tdfp.filaments = [...bambuFilaments(), ...fillers(60)];
+      const basis = await readSyncBasis(api, connection());
+      const search = catalog.search.bind(catalog);
+      let saved = false;
+      vi.spyOn(catalog, "saveSummaries").mockImplementation(() => {
+        saved = true;
+      });
+      vi.spyOn(catalog, "search").mockImplementation((...args) => {
+        if (saved) throw new SyncPlanError("#5 has no question that --same answers");
+        return search(...args);
+      });
+      await expect(planWithCalls(api, basis, {}, catalog, NOW)).rejects.toThrow(SyncPlanError);
+      expect(searches()).toHaveLength(1);
+      expect(catalog.searchedAt("Bambu PLA Basic")).toBeNull();
+    });
+
+    it("never searches for a spool nothing could fit: no brand, material or color name, or the placeholder", async () => {
       spoolease.spools = [
         bambuSeSpool({ brand: "" }),
         bambuSeSpool({ id: "8", material_type: "" }),
         bambuSeSpool({ id: "9", color_name: "" }),
+        // What SpoolEase writes when its color table has no row for a tag's colors.
+        bambuSeSpool({ id: "10", color_name: "(Fill Color-Name Manually)" }),
       ];
       const basis = await readSyncBasis(api, connection());
       const { searches: done } = await planWithCalls(api, basis, {}, catalog, NOW);

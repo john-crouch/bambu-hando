@@ -5,11 +5,16 @@ import { QuotaError, type QuotaState } from "./apiQuota.js";
 import { errorMessage } from "./errors.js";
 import { type FilamentCatalog, STALE_AFTER_DAYS } from "./filamentCatalog.js";
 import { searchOnline } from "./filamentCatalogSync.js";
-import { FilamentProfilesError, type TdfpSpool } from "./filamentProfiles.js";
+import { type FilamentPage, FilamentProfilesError, type TdfpSpool } from "./filamentProfiles.js";
 import { forgetSpools, mySpools } from "./filamentProfilesCache.js";
 import type { FilamentProfilesConnection } from "./filamentProfilesConnect.js";
 import type { Evidence } from "./spoolEvidence.js";
-import { SpoolEaseClient, type SpoolEaseConnection, type SpoolRecord } from "./spoolease.js";
+import {
+  SpoolEaseClient,
+  type SpoolEaseConnection,
+  type SpoolRecord,
+  UNNAMED_COLOR,
+} from "./spoolease.js";
 import { remainingGrams } from "./spoolInventory.js";
 import { type LinkBook, linksPath, loadBook, saveBook } from "./spoolLinks.js";
 import {
@@ -129,7 +134,12 @@ export const catalogQuery = (spool: SpoolRecord): string =>
 
 /** A spool a catalog filament could ever fit: it has a brand, a material and a color name (see addCandidates). */
 const couldFit = (spool: SpoolRecord): boolean =>
-  Boolean(spool.brand.trim() && spool.material.trim() && spool.colorName.trim());
+  Boolean(
+    spool.brand.trim() &&
+      spool.material.trim() &&
+      spool.colorName.trim() &&
+      spool.colorName.trim() !== UNNAMED_COLOR,
+  );
 
 /** The lines (catalogQuery) of the spools nothing in the catalog fits that a filament could. */
 const unfittedLines = (plan: SyncPlan): Set<string> =>
@@ -141,9 +151,13 @@ const unfittedLines = (plan: SyncPlan): Set<string> =>
     ),
   );
 
-/** A 3DFP server error: every other search would likely meet it too, but it passes. */
-const serverError = (err: unknown): boolean =>
-  err instanceof FilamentProfilesError && err.status !== null && err.status >= 500;
+/** 3DFP refusing a search (a 4xx other than those that stop reading): the same search would only be refused again. */
+const refused = (err: unknown): boolean =>
+  !stopsReading(err) &&
+  err instanceof FilamentProfilesError &&
+  err.status !== null &&
+  err.status >= 400 &&
+  err.status < 500;
 
 export interface CatalogSearches {
   /** The words searched, in order. */
@@ -191,18 +205,13 @@ async function searchUnfitted(
     const wholeRun = searches.calls === 0;
     let done = false;
     for (let page = 1; !done && searches.calls < MAX_CATALOG_SEARCHES; page += 1) {
+      let got: FilamentPage;
       try {
         // The quota is checked before the call: a QuotaError makes none.
-        const got = await searchOnline(
+        got = await searchOnline(
           { client: api.client, catalog, ledger: api.ledger, now: () => now },
           { q: query, limit: PAGE_SIZE, page },
         );
-        searches.calls += 1;
-        searches.found += got.filaments.length;
-        done =
-          got.last ||
-          page >= MAX_PAGES ||
-          (got.filaments.length > 0 && !unfittedLines(replan()).has(query));
       } catch (err) {
         if (err instanceof QuotaError) {
           searches.stopped = errorMessage(err);
@@ -210,10 +219,18 @@ async function searchUnfitted(
         }
         searches.calls += 1;
         searches.failed += 1;
-        if (stopsReading(err) || serverError(err)) searches.stopped = errorMessage(err);
-        else done = true;
+        // Anything but a refusal (an answer that isn't 3DFP's, a server error, the key) would meet the rest too.
+        if (refused(err)) done = true;
+        else searches.stopped = errorMessage(err);
         break;
       }
+      searches.calls += 1;
+      searches.found += got.filaments.length;
+      // Planning again is outside the try: its errors are the caller's, not the search's.
+      done =
+        got.last ||
+        page >= MAX_PAGES ||
+        (got.filaments.length > 0 && !unfittedLines(replan()).has(query));
     }
     if (searches.calls > 0 && !searches.queries.includes(query)) searches.queries.push(query);
     if (done || (wholeRun && !searches.stopped && searches.calls >= MAX_CATALOG_SEARCHES)) {

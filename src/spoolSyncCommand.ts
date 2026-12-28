@@ -71,8 +71,9 @@ the plan says to weigh the spool.
 
 A SpoolEase spool not on 3DFP is offered as a new 3DFP spool when exactly one
 filament in the local catalog fits it. When none does, 3DFP is searched for the
-spool's brand, material and type first (a call a page, at most 5 a run, each line
-again only after 30 days), so a new Bambu Lab spool is found on its own.
+spool's brand, material and type first (a call a page, at most 5 a run). A line
+searched to the end, or refused, waits 30 days; one cut short is searched again
+next run. So a new Bambu Lab spool is found on its own.
 A spool whose custom filament is already linked to a 3DFP filament is added as it.
 
 Nothing deleted on one side is brought back on its own. What the plan can't
@@ -571,7 +572,7 @@ async function planAndApply(
 
   const catalog = FilamentCatalog.open();
   let plan: SyncPlan;
-  // Spools nothing in the catalog fits: 3DFP is searched for their lines (a call each), then planned again. Spools of
+  // Spools nothing in the catalog fits: 3DFP is searched for their lines (a call a page), then planned again. Spools of
   // one filament nothing else tells apart: their 3DFP tags are read (a call each), then planned again (A2).
   let tagNotes: string[];
   try {
