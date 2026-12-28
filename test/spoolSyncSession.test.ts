@@ -207,7 +207,9 @@ describe("the spool sync session", () => {
       spoolease.spools = [bambuSeSpool(), bambuSeSpool({ id: "8", tag_id: "1E729FAE" })];
       const basis = await readSyncBasis(api, connection());
       const { plan, searches: done } = await planWithCalls(api, basis, {}, catalog, NOW);
-      expect(searches().map((r) => r.query)).toEqual([{ q: "Bambu PLA Basic", limit: "50" }]);
+      expect(searches().map((r) => r.query)).toEqual([
+        { q: "Bambu PLA Basic", limit: "50", page: "1" },
+      ]);
       expect(done).toMatchObject({ calls: 1, found: 2, left: 0, stopped: null });
       expect(searchNoteLines(done)).toEqual([
         'Searched 3DFP for "Bambu PLA Basic", which nothing in the catalog fit (1 API call): 2 filaments.',
@@ -262,6 +264,116 @@ describe("the spool sync session", () => {
       expect(done?.stopped).toBeTruthy();
       expect(searchNoteLines(done)[0]).toMatch(/^Not searched: /);
       expect(plan.rows).toMatchObject([{ kind: "suggest" }]);
+    });
+
+    const fillers = (count: number) =>
+      Array.from({ length: count }, (_, i) =>
+        serverFilament({
+          id: 1000 + i,
+          brand_key: "bambu-lab",
+          brand_name: "Bambu Lab",
+          material_key: "pla",
+          material: "PLA",
+          material_type_key: "basic",
+          material_type: "Basic",
+          color: `Filler ${i} (${20000 + i})`,
+          rgb: "#123456",
+        }),
+      );
+    const pages = () => searches().map((r) => `${r.query.q}#${r.query.page}`);
+
+    it("pages on until its spools fit, and remembers the line", async () => {
+      tdfp.filaments = [...fillers(60), ...bambuFilaments()];
+      const basis = await readSyncBasis(api, connection());
+      const { plan, searches: done } = await planWithCalls(api, basis, {}, catalog, NOW);
+      expect(pages()).toEqual(["Bambu PLA Basic#1", "Bambu PLA Basic#2"]);
+      expect(done).toMatchObject({ calls: 2, found: 62, left: 0 });
+      expect(plan.rows).toMatchObject([{ kind: "add", filamentId: 501 }]);
+      expect(catalog.searchedAt("Bambu PLA Basic")).toEqual(NOW);
+    });
+
+    it("stops paging once its spools fit, though more pages are left", async () => {
+      tdfp.filaments = [...bambuFilaments(), ...fillers(120)];
+      const basis = await readSyncBasis(api, connection());
+      const { searches: done } = await planWithCalls(api, basis, {}, catalog, NOW);
+      expect(pages()).toEqual(["Bambu PLA Basic#1"]);
+      expect(catalog.searchedAt("Bambu PLA Basic")).toEqual(NOW);
+      expect(done?.left).toBe(0);
+    });
+
+    it("remembers a line longer than a run's searches, and searches again one other lines cut short", async () => {
+      tdfp.filaments = fillers(400);
+      spoolease.spools = [bambuSeSpool()];
+      await planWithCalls(api, await readSyncBasis(api, connection()), {}, catalog, NOW);
+      expect(searches()).toHaveLength(MAX_CATALOG_SEARCHES);
+      expect(catalog.searchedAt("Bambu PLA Basic")).toEqual(NOW);
+
+      spoolease.spools = [bambuSeSpool({ material_subtype: "Matte" }), bambuSeSpool({ id: "8" })];
+      catalog.saveSearch("Bambu PLA Basic", new Date(0));
+      tdfp.requests.length = 0;
+      const { searches: done } = await planWithCalls(
+        api,
+        await readSyncBasis(api, connection()),
+        {},
+        catalog,
+        NOW,
+      );
+      expect(pages()).toEqual([
+        "Bambu PLA Matte#1",
+        "Bambu PLA Basic#1",
+        "Bambu PLA Basic#2",
+        "Bambu PLA Basic#3",
+        "Bambu PLA Basic#4",
+      ]);
+      // Matte had no more pages; Basic, cut short by it, is searched again next run.
+      expect(done).toMatchObject({ calls: MAX_CATALOG_SEARCHES, left: 1 });
+      expect(catalog.searchedAt("Bambu PLA Matte")).toEqual(NOW);
+      expect(catalog.searchedAt("Bambu PLA Basic")).toEqual(new Date(0));
+    });
+
+    it("remembers a line 3DFP refuses, which would only be refused again", async () => {
+      tdfp.replies["/api/v1/filaments"] = {
+        status: 400,
+        body: { error: { code: "invalid_request", message: "no" } },
+      };
+      const basis = await readSyncBasis(api, connection());
+      const { searches: done } = await planWithCalls(api, basis, {}, catalog, NOW);
+      expect(done).toMatchObject({ calls: 1, failed: 1, left: 0, stopped: null });
+      const again = await planWithCalls(
+        api,
+        await readSyncBasis(api, connection()),
+        {},
+        catalog,
+        NOW,
+      );
+      expect(again.searches).toBeNull();
+      expect(searches()).toHaveLength(1);
+    });
+
+    it("stops searching at a server error, and searches the line again next run", async () => {
+      spoolease.spools = [bambuSeSpool(), bambuSeSpool({ id: "8", material_subtype: "Matte" })];
+      tdfp.replies["/api/v1/filaments"] = {
+        status: 503,
+        body: { error: { code: "unavailable", message: "down" } },
+      };
+      const basis = await readSyncBasis(api, connection());
+      const { searches: done } = await planWithCalls(api, basis, {}, catalog, NOW);
+      expect(searches()).toHaveLength(1);
+      expect(done).toMatchObject({ calls: 1, failed: 1, left: 2 });
+      expect(done?.stopped).toBeTruthy();
+      expect(catalog.searchedAt("Bambu PLA Basic")).toBeNull();
+    });
+
+    it("never searches for a spool nothing could fit: no brand, material or color name", async () => {
+      spoolease.spools = [
+        bambuSeSpool({ brand: "" }),
+        bambuSeSpool({ id: "8", material_type: "" }),
+        bambuSeSpool({ id: "9", color_name: "" }),
+      ];
+      const basis = await readSyncBasis(api, connection());
+      const { searches: done } = await planWithCalls(api, basis, {}, catalog, NOW);
+      expect(done).toBeNull();
+      expect(searches()).toEqual([]);
     });
 
     it("adds it to 3DFP with one tag and its SpoolEase ID", async () => {

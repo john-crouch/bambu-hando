@@ -5,7 +5,7 @@ import { QuotaError, type QuotaState } from "./apiQuota.js";
 import { errorMessage } from "./errors.js";
 import { type FilamentCatalog, STALE_AFTER_DAYS } from "./filamentCatalog.js";
 import { searchOnline } from "./filamentCatalogSync.js";
-import type { TdfpSpool } from "./filamentProfiles.js";
+import { FilamentProfilesError, type TdfpSpool } from "./filamentProfiles.js";
 import { forgetSpools, mySpools } from "./filamentProfilesCache.js";
 import type { FilamentProfilesConnection } from "./filamentProfilesConnect.js";
 import type { Evidence } from "./spoolEvidence.js";
@@ -110,11 +110,13 @@ export function planWith(
   });
 }
 
-/** Online catalog searches a sync makes at most: the rest wait for the next run. */
+/** Online catalog search calls a sync makes at most, pages included: the rest wait for the next run. */
 export const MAX_CATALOG_SEARCHES = 5;
 
-/** The longest q 3DFP's filament search takes. */
+/** The longest q 3DFP's filament search takes, and the most results a page and pages a search give. */
 const MAX_QUERY = 100;
+const PAGE_SIZE = 50;
+const MAX_PAGES = 20;
 
 /** What 3DFP is searched for when nothing in the catalog fits a spool: its brand, material and type, never its color. */
 export const catalogQuery = (spool: SpoolRecord): string =>
@@ -125,6 +127,24 @@ export const catalogQuery = (spool: SpoolRecord): string =>
     .slice(0, MAX_QUERY)
     .trim();
 
+/** A spool a catalog filament could ever fit: it has a brand, a material and a color name (see addCandidates). */
+const couldFit = (spool: SpoolRecord): boolean =>
+  Boolean(spool.brand.trim() && spool.material.trim() && spool.colorName.trim());
+
+/** The lines (catalogQuery) of the spools nothing in the catalog fits that a filament could. */
+const unfittedLines = (plan: SyncPlan): Set<string> =>
+  new Set(
+    plan.rows.flatMap((row) =>
+      row.kind === "suggest" && !row.filaments.length && couldFit(row.spool)
+        ? [catalogQuery(row.spool)]
+        : [],
+    ),
+  );
+
+/** A 3DFP server error: every other search would likely meet it too, but it passes. */
+const serverError = (err: unknown): boolean =>
+  err instanceof FilamentProfilesError && err.status !== null && err.status >= 500;
+
 export interface CatalogSearches {
   /** The words searched, in order. */
   queries: string[];
@@ -133,33 +153,30 @@ export interface CatalogSearches {
   /** Filaments the searches brought into the catalog. */
   found: number;
   failed: number;
-  /** Searches not made this run: past the cap, or after searching stopped. */
+  /** Lines to search on the next run: past the cap, cut short, or after searching stopped. */
   left: number;
-  /** Why searching stopped: the quota, the key or access, or no answer. */
+  /** Why searching stopped: the quota, the key or access, a server error, or no answer. */
   stopped: string | null;
 }
 
 /**
- * Searches 3DFP once for each line (brand, material and type) of the spools nothing in the catalog fits, at most
- * MAX_CATALOG_SEARCHES, each remembered so it's made again only once STALE_AFTER_DAYS old. Null when none is due.
+ * Searches 3DFP for each line (brand, material and type) of the spools nothing in the catalog fits, page by page until
+ * they fit or the pages end, MAX_CATALOG_SEARCHES calls in all. A line is remembered, and searched again only once
+ * STALE_AFTER_DAYS old, when it's done, when 3DFP refuses it (a 4xx would only come again), or when it took a whole
+ * run's calls alone; one cut short by other lines, or by a stop, is searched again next run. Null when none is due.
  */
 async function searchUnfitted(
   api: FilamentProfilesConnection,
   plan: SyncPlan,
   catalog: FilamentCatalog,
   now: Date,
+  replan: () => SyncPlan,
 ): Promise<CatalogSearches | null> {
   const fresh = (query: string): boolean => {
     const at = catalog.searchedAt(query);
     return at !== null && now.getTime() - at.getTime() < STALE_AFTER_DAYS * 86_400_000;
   };
-  const due = [
-    ...new Set(
-      plan.rows.flatMap((row) =>
-        row.kind === "suggest" && !row.filaments.length ? [catalogQuery(row.spool)] : [],
-      ),
-    ),
-  ].filter((query) => query && !fresh(query));
+  const due = [...unfittedLines(plan)].filter((query) => query && !fresh(query));
   if (!due.length) return null;
   const searches: CatalogSearches = {
     queries: [],
@@ -169,27 +186,40 @@ async function searchUnfitted(
     left: due.length,
     stopped: null,
   };
-  for (const query of due.slice(0, MAX_CATALOG_SEARCHES)) {
-    try {
-      // The quota is checked before the call: a QuotaError makes none.
-      const page = await searchOnline(
-        { client: api.client, catalog, ledger: api.ledger, now: () => now },
-        { q: query, limit: 50 },
-      );
-      catalog.saveSearch(query, now);
-      searches.found += page.filaments.length;
-    } catch (err) {
-      if (err instanceof QuotaError) {
-        searches.stopped = errorMessage(err);
+  for (const query of due) {
+    if (searches.calls >= MAX_CATALOG_SEARCHES || searches.stopped) break;
+    const wholeRun = searches.calls === 0;
+    let done = false;
+    for (let page = 1; !done && searches.calls < MAX_CATALOG_SEARCHES; page += 1) {
+      try {
+        // The quota is checked before the call: a QuotaError makes none.
+        const got = await searchOnline(
+          { client: api.client, catalog, ledger: api.ledger, now: () => now },
+          { q: query, limit: PAGE_SIZE, page },
+        );
+        searches.calls += 1;
+        searches.found += got.filaments.length;
+        done =
+          got.last ||
+          page >= MAX_PAGES ||
+          (got.filaments.length > 0 && !unfittedLines(replan()).has(query));
+      } catch (err) {
+        if (err instanceof QuotaError) {
+          searches.stopped = errorMessage(err);
+          break;
+        }
+        searches.calls += 1;
+        searches.failed += 1;
+        if (stopsReading(err) || serverError(err)) searches.stopped = errorMessage(err);
+        else done = true;
         break;
       }
-      searches.failed += 1;
-      if (stopsReading(err)) searches.stopped = errorMessage(err);
     }
-    searches.calls += 1;
-    searches.left -= 1;
-    searches.queries.push(query);
-    if (searches.stopped) break;
+    if (searches.calls > 0 && !searches.queries.includes(query)) searches.queries.push(query);
+    if (done || (wholeRun && !searches.stopped && searches.calls >= MAX_CATALOG_SEARCHES)) {
+      catalog.saveSearch(query, now);
+      searches.left -= 1;
+    }
   }
   return searches;
 }
@@ -207,7 +237,9 @@ export async function planWithCalls(
   now: Date,
 ): Promise<{ plan: SyncPlan; reads: TagReads | null; searches: CatalogSearches | null }> {
   const first = planWith(basis, choices, catalog, now);
-  const searches = await searchUnfitted(api, first, catalog, now);
+  const searches = await searchUnfitted(api, first, catalog, now, () =>
+    planWith(basis, choices, catalog, now),
+  );
   const plan = searches?.found ? planWith(basis, choices, catalog, now) : first;
   if (!plan.tagReads.length) return { plan, reads: null, searches };
   const reads = await readTags(api.client, plan.tagReads, {

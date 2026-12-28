@@ -70,7 +70,9 @@ Only SpoolEase's scale can set SpoolEase's weight, so when 3DFP's should win,
 the plan says to weigh the spool.
 
 A SpoolEase spool not on 3DFP is offered as a new 3DFP spool when exactly one
-filament in the local catalog fits it (see \`bambu-hando 3dfp search --online\`).
+filament in the local catalog fits it. When none does, 3DFP is searched for the
+spool's brand, material and type first (a call a page, at most 5 a run, each line
+again only after 30 days), so a new Bambu Lab spool is found on its own.
 A spool whose custom filament is already linked to a 3DFP filament is added as it.
 
 Nothing deleted on one side is brought back on its own. What the plan can't
@@ -79,8 +81,9 @@ for two filaments, uneven counts) it asks, naming the options that answer it;
 answers are remembered, and asked again only when what they were about changes.
 
 Options:
-  --dry-run                  Show the plan, change nothing (the 3DFP tags a plan needs
-                             are still read, a call each)
+  --dry-run                  Show the plan, change nothing (3DFP is still searched for
+                             spools nothing in the catalog fits, and the tags a plan needs
+                             read, a call each)
   --yes                      Apply without asking
   --link <id>=<code>         Link SpoolEase spool <id> to 3DFP spool <code> (repeatable)
   --add <id>=<filament>      Add SpoolEase spool <id> to 3DFP as filament <filament> (repeatable)
