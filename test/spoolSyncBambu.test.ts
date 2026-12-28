@@ -248,7 +248,7 @@ describe("pairing Bambu Lab spools by their tags", () => {
     const moved = (bambuTagId: string | undefined, tags = new Map<string, string | null>()) =>
       plan({
         tdfp: [
-          bambuTdSpool({ bambuTagId }),
+          bambuTdSpool(bambuTagId === undefined ? {} : { bambuTagId }),
           bambuTdSpool({ shortCode: "BBL002", bambuTagId: "0E5F2EA3" }),
         ],
         links: [link({ spoolease: "7", tdfp: "BBL001", tag: "0E8161A3" })],
