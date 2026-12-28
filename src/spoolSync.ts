@@ -511,8 +511,9 @@ function linkedRow(
     agreed = { spoolease: left, tdfp: tdfp.remainingGrams };
   }
   // Either side's tag of a Bambu Lab spool will do: only a spool's tag that isn't on 3DFP yet is sent, judged by the
-  // link's last tag, or for a new link by the tag 3DFP's spool has (onTdfp).
-  let tag = before ? before.tag : holdsTag(spool, onTdfp) ? (onTdfp ?? null) : null;
+  // link's last tag, or for a new link by the tag 3DFP's spool has (onTdfp), else, unread, by the one its list names.
+  const held = onTdfp === undefined ? propertiesTag(tdfp) : onTdfp;
+  let tag = before ? before.tag : holdsTag(spool, held) ? held : null;
   const written = tagToWrite(spool);
   if (written && !holdsTag(spool, tag)) {
     patch.bambuTagId = written;

@@ -155,10 +155,18 @@ describe("a number after another brand's color", () => {
       rgb: "#B87333",
     });
     expect(spoolsMatch(gold, copper)).toBe(false);
+    // Five digits, like Bambu Lab's codes, still name another brand's color.
+    const gold5 = sePool({ ...acme, colorName: "Gold (12345)", colorCodes: ["FFD700FF"] });
+    expect(spoolsMatch(gold5, { ...copper, color: "Copper (12345)" })).toBe(false);
     const red = sePool({ ...acme, colorName: "Red (2)" });
     expect(
       addCandidates(red, [
         filament({ brandName: "Acme", material: "PLA", materialType: null, color: "Blue (2)" }),
+      ]),
+    ).toEqual([]);
+    expect(
+      addCandidates(sePool({ ...acme, colorName: "Red (12345)" }), [
+        filament({ brandName: "Acme", material: "PLA", materialType: null, color: "Blue (12345)" }),
       ]),
     ).toEqual([]);
   });
@@ -208,6 +216,30 @@ describe("pairing Bambu Lab spools by their tags", () => {
     const read = plan({ tdfp: [bambuTdSpool()], tags: new Map([["BBL001", "0E5F2EA3"]]) });
     expect(read.rows[0]).toMatchObject({ kind: "linked", after: { tag: "0E5F2EA3" } });
     expect(read.rows[0]?.kind === "linked" && read.rows[0].patch?.bambuTagId).toBeFalsy();
+  });
+
+  it("writes no tag where 3DFP's list names one of the spool's, though its tag isn't read", () => {
+    const result = plan({
+      tdfp: [bambuTdSpool({ spoolProperties: { bambu_tag_uid: "0E5F2EA3" } })],
+    });
+    expect(result.rows).toMatchObject([
+      { kind: "linked", how: "matched", patch: null, after: { tag: "0E5F2EA3" } },
+    ]);
+    // A tag read is 3DFP's own field, so it decides over the list's.
+    const read = plan({
+      tdfp: [bambuTdSpool({ spoolProperties: { bambu_tag_uid: "0E5F2EA3" } })],
+      tags: new Map([["BBL001", "99999999"]]),
+    });
+    expect(read.rows[0]).toMatchObject({ patch: { bambuTagId: "0E8161A3" } });
+  });
+
+  it("writes no tag to a 3DFP spool that names the spool's ID and holds one of its tags", () => {
+    const result = plan({
+      tdfp: [bambuTdSpool({ externalId: "spoolease:7", bambuTagId: "0E5F2EA3" })],
+    });
+    expect(result.rows).toMatchObject([
+      { kind: "linked", how: "recorded", patch: null, after: { tag: "0E5F2EA3" } },
+    ]);
   });
 
   it("pairs by either side's tag, as 3DFP's spool list names it too", () => {
