@@ -114,16 +114,21 @@ function codesAgree(spool: SpoolRecord, rgb: string | null): boolean {
 }
 
 /**
- * A color name without the code SpoolEase puts after a Bambu Lab color's name ("Bambu Green (10501)", from its color
- * table, tag_standards.rs): 3DFP names the color alone.
+ * The code after a Bambu Lab color's name ("Bambu Green (10501)"): SpoolEase adds it from its color table
+ * (tag_standards.rs), and 3DFP's catalog has it too (seen live), though not every name elsewhere does.
  */
-const withoutColorCode = (name: string): string => name.replace(/\s*\(\d+\)\s*$/, "");
+const COLOR_CODE = /\s*\((\d+)\)\s*$/;
+const withoutColorCode = (name: string): string => name.replace(COLOR_CODE, "");
+/** Bambu Lab's code for a color, as SpoolEase and 3DFP both end its name: "Bambu Green (10501)". */
+const colorCode = (name: string): string | null => COLOR_CODE.exec(name)?.[1] ?? null;
 
 /**
- * The same color once squashed, with or without each side's type in front ("Vivid Yellow" of type "2.0" fits
- * "2.0 Vivid Yellow"). SpoolEase's name may also have extra words of its own, as SpoolmanDB product names carry the
- * line while 3DFP's spool list often has no type, but only when the color codes agree too: names alone can't tell
- * "2.0 Vivid Yellow" from "Matte Black" vs "Black". Extra words on 3DFP's side never fit, so "Black" isn't "Matte Black".
+ * The same Bambu Lab code when both names end with one: it tells "Orange (30300)" from "Orange (30301)", and outlives
+ * a renamed color. Else, codes left out, the same color once squashed, with or without each side's type in front
+ * ("Vivid Yellow" of type "2.0" fits "2.0 Vivid Yellow"). SpoolEase's name may also have extra words of its own, as
+ * SpoolmanDB product names carry the line while 3DFP's spool list often has no type, but only when the rgb codes agree
+ * too: names alone can't tell "2.0 Vivid Yellow" from "Matte Black" vs "Black". Extra words on 3DFP's side never fit,
+ * so "Black" isn't "Matte Black".
  */
 function colorsFit(
   spool: SpoolRecord,
@@ -131,11 +136,13 @@ function colorsFit(
   materialType: string | null,
   rgb: string | null,
 ): boolean {
-  const theirs = squash(color);
+  const codes = [colorCode(spool.colorName), colorCode(color)];
+  if (codes[0] && codes[1]) return codes[0] === codes[1];
+  const theirs = squash(withoutColorCode(color));
   const ours = squash(withoutColorCode(spool.colorName));
   if (!theirs || !ours) return false;
   const oursNamed = [ours, squash(`${spool.subtype} ${withoutColorCode(spool.colorName)}`)];
-  const theirsNamed = [theirs, squash(`${materialType ?? ""} ${color}`)];
+  const theirsNamed = [theirs, squash(`${materialType ?? ""} ${withoutColorCode(color)}`)];
   if (theirsNamed.some((name) => oursNamed.includes(name))) return true;
   return (
     oursNamed.some((name) => theirsNamed.some((other) => name.includes(other))) &&

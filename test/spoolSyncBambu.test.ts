@@ -1,5 +1,5 @@
 // ABOUTME: Tests the spool sync planner on spools SpoolEase made from Bambu Lab RFID tags, shaped like a real console's.
-// ABOUTME: Brand "Bambu" is 3DFP's "Bambu Lab", a color's code in its name is left out, and a spool's two tags are one spool.
+// ABOUTME: Brand "Bambu" is 3DFP's "Bambu Lab", a color's Bambu Lab code decides when both sides name it, and a spool's two tags are one spool.
 
 import { describe, expect, it } from "vitest";
 
@@ -39,7 +39,7 @@ describe("a spool SpoolEase read from a Bambu Lab tag", () => {
     const result = plan({
       filamentsFor: () => [
         bambuFilament(),
-        bambuFilament({ id: 502, color: "Mistletoe Green", rgb: "#3F8E43" }),
+        bambuFilament({ id: 502, color: "Mistletoe Green (10502)", rgb: "#3F8E43" }),
       ],
     });
     expect(result.rows).toMatchObject([
@@ -58,14 +58,40 @@ describe("a spool SpoolEase read from a Bambu Lab tag", () => {
     expect(same).toEqual([true]);
   });
 
-  it("fits the color by name without the code SpoolEase adds, whatever code 3DFP gives it", () => {
-    const result = plan({ filamentsFor: () => [bambuFilament({ rgb: "#20C060" })] });
+  it("fits the color by name without the code when only one side names it, whatever its rgb", () => {
+    const result = plan({
+      filamentsFor: () => [bambuFilament({ color: "Bambu Green", rgb: "#20C060" })],
+    });
+    expect(result.rows).toMatchObject([{ kind: "add", filamentId: 501 }]);
+    const unnamed = plan({ spoolease: [bambuSpool({ colorName: "Bambu Green" })] });
+    expect(unnamed.rows).toMatchObject([{ kind: "add", filamentId: 501 }]);
+  });
+
+  it("tells colors of one name apart by Bambu Lab's code, when both sides name it", () => {
+    const orange = (id: number, code: string) =>
+      bambuFilament({ id, material: "PETG", materialKey: "petg", color: `Orange (${code})` });
+    const result = plan({
+      spoolease: [bambuSpool({ material: "PETG", colorName: "Orange (30300)" })],
+      filamentsFor: () => [orange(601, "30301"), orange(602, "30300")],
+    });
+    expect(result.rows).toMatchObject([{ kind: "add", filamentId: 602 }]);
+  });
+
+  it("fits by the code alone when both sides name it, a renamed color included", () => {
+    const result = plan({
+      filamentsFor: () => [
+        bambuFilament({ color: "Green (10501)" }),
+        bambuFilament({ id: 500, color: "Bambu Green (10500)" }),
+      ],
+    });
     expect(result.rows).toMatchObject([{ kind: "add", filamentId: 501 }]);
   });
 
   it("never takes another color of the line for it", () => {
     const result = plan({
-      filamentsFor: () => [bambuFilament({ id: 502, color: "Mistletoe Green", rgb: "#3F8E43" })],
+      filamentsFor: () => [
+        bambuFilament({ id: 502, color: "Mistletoe Green (10502)", rgb: "#3F8E43" }),
+      ],
     });
     expect(result.rows).toMatchObject([{ kind: "suggest", filaments: [] }]);
   });

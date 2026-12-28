@@ -70,7 +70,7 @@ const bambuFilaments = () => [
     material: "PLA",
     material_type_key: "basic",
     material_type: "Basic",
-    color: "Bambu Green",
+    color: "Bambu Green (10501)",
     rgb: "#00AE42",
   }),
   serverFilament({
@@ -81,7 +81,7 @@ const bambuFilaments = () => [
     material: "PLA",
     material_type_key: "basic",
     material_type: "Basic",
-    color: "Mistletoe Green",
+    color: "Mistletoe Green (10502)",
     rgb: "#3F8E43",
   }),
 ];

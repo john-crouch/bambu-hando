@@ -130,7 +130,7 @@ export function bambuSpool(overrides: Partial<SpoolRecord> = {}): SpoolRecord {
   };
 }
 
-/** Bambu Lab's PLA Basic Bambu Green as 3DFP's catalog names it. */
+/** Bambu Lab's PLA Basic Bambu Green as 3DFP's catalog names it: the color with Bambu Lab's code, as SpoolEase does. */
 export function bambuFilament(overrides: Partial<TdfpFilament> = {}): TdfpFilament {
   return filament({
     id: 501,
@@ -140,7 +140,7 @@ export function bambuFilament(overrides: Partial<TdfpFilament> = {}): TdfpFilame
     material: "PLA",
     materialTypeKey: "basic",
     materialType: "Basic",
-    color: "Bambu Green",
+    color: "Bambu Green (10501)",
     rgb: "#00AE42",
     ...overrides,
   });
@@ -154,7 +154,7 @@ export function bambuTdSpool(overrides: Partial<TdfpSpool> = {}): TdfpSpool {
     brand: "Bambu Lab",
     material: "PLA",
     materialType: "Basic",
-    color: "Bambu Green",
+    color: "Bambu Green (10501)",
     rgb: "#00AE42",
     remainingGrams: 983,
     ...overrides,
