@@ -15,11 +15,15 @@ import {
 } from "./filamentProfiles.js";
 import {
   type Evidence,
+  holdsTag,
   type PairingFacts,
   pairAnyWay,
   pairByEvidence,
+  propertiesTag,
   tagsDiffer,
   tagsWorthReading,
+  tagToWrite,
+  tdfpTag,
 } from "./spoolEvidence.js";
 import type { SpoolRecord } from "./spoolease.js";
 import { remainingGrams } from "./spoolInventory.js";
@@ -110,6 +114,12 @@ function codesAgree(spool: SpoolRecord, rgb: string | null): boolean {
 }
 
 /**
+ * A color name without the code SpoolEase puts after a Bambu Lab color's name ("Bambu Green (10501)", from its color
+ * table, tag_standards.rs): 3DFP names the color alone.
+ */
+const withoutColorCode = (name: string): string => name.replace(/\s*\(\d+\)\s*$/, "");
+
+/**
  * The same color once squashed, with or without each side's type in front ("Vivid Yellow" of type "2.0" fits
  * "2.0 Vivid Yellow"). SpoolEase's name may also have extra words of its own, as SpoolmanDB product names carry the
  * line while 3DFP's spool list often has no type, but only when the color codes agree too: names alone can't tell
@@ -122,9 +132,9 @@ function colorsFit(
   rgb: string | null,
 ): boolean {
   const theirs = squash(color);
-  const ours = squash(spool.colorName);
+  const ours = squash(withoutColorCode(spool.colorName));
   if (!theirs || !ours) return false;
-  const oursNamed = [ours, squash(`${spool.subtype} ${spool.colorName}`)];
+  const oursNamed = [ours, squash(`${spool.subtype} ${withoutColorCode(spool.colorName)}`)];
   const theirsNamed = [theirs, squash(`${materialType ?? ""} ${color}`)];
   if (theirsNamed.some((name) => oursNamed.includes(name))) return true;
   return (
@@ -132,6 +142,12 @@ function colorsFit(
     codesAgree(spool, rgb)
   );
 }
+
+/**
+ * Brand spellings known to be one brand before any link teaches it: SpoolEase names every spool it reads from a Bambu
+ * Lab tag "Bambu" (tag_standards.rs), and 3DFP the brand "Bambu Lab".
+ */
+const KNOWN_BRAND_ALIASES: readonly BrandAlias[] = [{ from: "bambu", to: "bambulab" }];
 
 /** A brand's spelling as compared: squashed, then through the brand aliases (see brandsThrough). */
 export type BrandOf = (name: string) => string;
@@ -151,7 +167,7 @@ export function brandsThrough(aliases: readonly BrandAlias[]): BrandOf {
     }
     return at;
   };
-  for (const alias of aliases) {
+  for (const alias of [...KNOWN_BRAND_ALIASES, ...aliases]) {
     const from = root(alias.from);
     const to = root(alias.to);
     if (from !== to) parent.set(from, to);
@@ -476,10 +492,12 @@ function linkedRow(
   } else if (weight.kind === "agree" && left !== null) {
     agreed = { spoolease: left, tdfp: tdfp.remainingGrams };
   }
+  // Either side's tag of a Bambu Lab spool will do: only a spool's tag that isn't on 3DFP yet is sent.
   let tag = before?.tag ?? null;
-  if (spool.tagId && spool.tagId !== tag) {
-    patch.bambuTagId = spool.tagId;
-    tag = spool.tagId;
+  const written = tagToWrite(spool);
+  if (written && !holdsTag(spool, tag)) {
+    patch.bambuTagId = written;
+    tag = written;
   }
   // Unread (undefined) or another app's ID stays as it is.
   const id = externalIdFor(spool.id);
@@ -520,7 +538,7 @@ function addRow(
     filamentId,
     filament,
     grams: left === null ? null : Math.min(MAX_GRAMS, left),
-    tag: spool.tagId || null,
+    tag: tagToWrite(spool),
   };
 }
 
@@ -866,7 +884,7 @@ export function planSync(input: SyncInput): SyncPlan {
           filamentId: replaceWith,
           filament: input.filamentById?.(replaceWith) ?? null,
           grams: left === null ? null : Math.min(MAX_GRAMS, left),
-          tag: spool.tagId || null,
+          tag: tagToWrite(spool),
         });
         answers.give("used-up", tdfpKey(tdfp.shortCode), spool.id, input.now);
         continue;
@@ -1206,9 +1224,27 @@ export function planSync(input: SyncInput): SyncPlan {
     .sort(byId)
     .map((spool) => bySpool.get(spool.id))
     .filter((row): row is SyncRow => row !== undefined);
+  // A 3DFP spool alone holding a linked spool's tag is that spool entered twice: either side's tag of a Bambu Lab spool.
+  const linkedRows = spoolRows.filter((row) => row.kind === "linked");
   const tdfpOnly: SyncRow[] = freeTdfp
     .filter((tdfp) => !claimed.has(tdfp.shortCode))
-    .map((tdfp) => ({ kind: "tdfp-only", tdfp }));
+    .map((tdfp): SyncRow => {
+      const twin = linkedRows.find(
+        (row) =>
+          row.tdfp.shortCode !== tdfp.shortCode &&
+          (holdsTag(row.spool, tdfpTag(tdfp, facts)) || holdsTag(row.spool, propertiesTag(tdfp))),
+      );
+      return twin
+        ? {
+            kind: "settled",
+            spool: null,
+            tdfp,
+            why: "duplicate",
+            answered: false,
+            of: twin.tdfp.shortCode,
+          }
+        : { kind: "tdfp-only", tdfp };
+    });
   // A used-up spool still holding its ID is finished off, unless another console's spool is linked to it since: the
   // weight and ID are that one's.
   for (const tdfp of input.tdfp)

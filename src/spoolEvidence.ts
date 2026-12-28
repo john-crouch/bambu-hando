@@ -2,7 +2,7 @@
 // ABOUTME: A pair is made only when the evidence picks each side for the other; "pair them any way" pairs what's left.
 
 import type { TdfpSpool } from "./filamentProfiles.js";
-import type { SpoolRecord } from "./spoolease.js";
+import { BAMBU_LAB_ORIGIN, type SpoolRecord } from "./spoolease.js";
 import { remainingGrams } from "./spoolInventory.js";
 import type { LocationMapping } from "./spoolLinks.js";
 
@@ -46,18 +46,55 @@ export function tdfpTag(tdfp: TdfpSpool, facts: PairingFacts): string | null | u
 const sameTag = (a: string, b: string): boolean => a.toUpperCase() === b.toUpperCase();
 
 /**
+ * The tag UIDs SpoolEase holds for a spool: one, or several joined with ";" (a Bambu Lab spool has a tag on each side).
+ * One struck out as "-<uid>" is left out: SpoolEase does that when another spool takes the tag (store.rs).
+ */
+export function tagUids(tagId: string): string[] {
+  return tagId
+    .split(";")
+    .map((uid) => uid.trim())
+    .filter((uid) => uid && !uid.startsWith("-"));
+}
+
+/** The tag written to the 3DFP spool's bambu_tag_id: the spool's first; null when it has none. */
+export const tagToWrite = (spool: SpoolRecord): string | null => tagUids(spool.tagId)[0] ?? null;
+
+/** One of the spool's tags is this one. */
+export function holdsTag(spool: SpoolRecord, tag: string | null | undefined): boolean {
+  return Boolean(tag && tagUids(spool.tagId).some((uid) => sameTag(uid, tag)));
+}
+
+/** The tag uid 3DFP's spool list carries in the spool's properties; null when none. */
+export function propertiesTag(tdfp: TdfpSpool): string | null {
+  const uid = tdfp.spoolProperties?.bambu_tag_uid;
+  return typeof uid === "string" && uid ? uid : null;
+}
+
+/**
  * The list's properties sometimes carry a tag uid (inferred to be the tag, docs/assumptions.md): taken as a match,
  * never as a mismatch, since the field the sync writes is `bambu_tag_id`.
  */
 function uidMatches(spool: SpoolRecord, tdfp: TdfpSpool): boolean {
-  const uid = tdfp.spoolProperties?.bambu_tag_uid;
-  return Boolean(spool.tagId && typeof uid === "string" && uid && sameTag(spool.tagId, uid));
+  return holdsTag(spool, propertiesTag(tdfp));
 }
+
+/**
+ * Every tag the spool has is known: a Bambu Lab spool has one on each side, and SpoolEase often read only one, so
+ * another tag on 3DFP's side may be the other one.
+ */
+const knowsEveryTag = (spool: SpoolRecord): boolean =>
+  spool.dataOrigin !== BAMBU_LAB_ORIGIN || tagUids(spool.tagId).length > 1;
 
 /** Both tags known and different: never the same physical spool. */
 export function tagsDiffer(spool: SpoolRecord, tdfp: TdfpSpool, facts: PairingFacts): boolean {
   const tag = tdfpTag(tdfp, facts);
-  return Boolean(spool.tagId && tag && !sameTag(spool.tagId, tag) && !uidMatches(spool, tdfp));
+  return Boolean(
+    tagUids(spool.tagId).length &&
+      tag &&
+      knowsEveryTag(spool) &&
+      !holdsTag(spool, tag) &&
+      !uidMatches(spool, tdfp),
+  );
 }
 
 /** The 3DFP location a SpoolEase spool's assigned location stands for; null when it has none. */
@@ -84,8 +121,7 @@ const addedDay = (spool: SpoolRecord): number | null =>
 function measure(kind: Evidence, spool: SpoolRecord, tdfp: TdfpSpool, facts: PairingFacts) {
   switch (kind) {
     case "tag": {
-      const tag = tdfpTag(tdfp, facts);
-      return Boolean(spool.tagId && tag && sameTag(spool.tagId, tag)) || uidMatches(spool, tdfp);
+      return holdsTag(spool, tdfpTag(tdfp, facts)) || uidMatches(spool, tdfp);
     }
     case "location": {
       const at = assignedAs(spool, facts);
@@ -215,7 +251,7 @@ export function tagsWorthReading(
     const candidates = fits.get(spool.id) ?? [];
     const choice =
       candidates.length > 1 || candidates.some((t) => (suitors.get(t.shortCode) ?? 0) > 1);
-    if (!spool.tagId || !choice || pairs.get(spool.id)?.by === "tag") return [];
+    if (!tagUids(spool.tagId).length || !choice || pairs.get(spool.id)?.by === "tag") return [];
     return candidates
       .filter((tdfp) => tdfpTag(tdfp, facts) === undefined && !uidMatches(spool, tdfp))
       .map((tdfp) => tdfp.shortCode);

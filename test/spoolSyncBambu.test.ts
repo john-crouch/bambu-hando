@@ -1,0 +1,180 @@
+// ABOUTME: Tests the spool sync planner on spools SpoolEase made from Bambu Lab RFID tags, shaped like a real console's.
+// ABOUTME: Brand "Bambu" is 3DFP's "Bambu Lab", a color's code in its name is left out, and a spool's two tags are one spool.
+
+import { describe, expect, it } from "vitest";
+
+import { tagUids } from "../src/spoolEvidence.js";
+import { planSync, type SyncRow } from "../src/spoolSync.js";
+import { bambuFilament, bambuSpool, bambuTdSpool, kinds, link, NOW } from "./syncFixtures.js";
+
+const plan = (input: Partial<Parameters<typeof planSync>[0]> = {}) =>
+  planSync({
+    spoolease: [bambuSpool()],
+    tdfp: [],
+    links: [],
+    now: NOW,
+    filamentsFor: () => [bambuFilament()],
+    ...input,
+  });
+
+const pairs = (rows: SyncRow[]) =>
+  rows.flatMap((row) => (row.kind === "linked" ? [`${row.spool.id}=${row.tdfp.shortCode}`] : []));
+
+describe("tagUids", () => {
+  it("reads one UID, or several joined with ';' (a Bambu spool has a tag on each side)", () => {
+    expect(tagUids("99269BFD")).toEqual(["99269BFD"]);
+    expect(tagUids("0E8161A3;0E5F2EA3")).toEqual(["0E8161A3", "0E5F2EA3"]);
+    expect(tagUids(" 0E8161A3 ; ;0E5F2EA3")).toEqual(["0E8161A3", "0E5F2EA3"]);
+  });
+
+  it("leaves out a tag another spool took since (SpoolEase strikes it out with '-')", () => {
+    expect(tagUids("-0E8161A3")).toEqual([]);
+    expect(tagUids("-0E8161A3;0E5F2EA3")).toEqual(["0E5F2EA3"]);
+    expect(tagUids("")).toEqual([]);
+  });
+});
+
+describe("a spool SpoolEase read from a Bambu Lab tag", () => {
+  it("is added to 3DFP as Bambu Lab's filament, with its first tag", () => {
+    const result = plan({
+      filamentsFor: () => [
+        bambuFilament(),
+        bambuFilament({ id: 502, color: "Mistletoe Green", rgb: "#3F8E43" }),
+      ],
+    });
+    expect(result.rows).toMatchObject([
+      { kind: "add", spool: { id: "7" }, filamentId: 501, grams: 983, tag: "0E8161A3" },
+    ]);
+  });
+
+  it("finds Bambu Lab's filaments in the catalog under SpoolEase's brand", () => {
+    const same: boolean[] = [];
+    plan({
+      filamentsFor: (spool, brand) => {
+        same.push(brand(spool.brand) === brand("bambu-lab"));
+        return [];
+      },
+    });
+    expect(same).toEqual([true]);
+  });
+
+  it("fits the color by name without the code SpoolEase adds, whatever code 3DFP gives it", () => {
+    const result = plan({ filamentsFor: () => [bambuFilament({ rgb: "#20C060" })] });
+    expect(result.rows).toMatchObject([{ kind: "add", filamentId: 501 }]);
+  });
+
+  it("never takes another color of the line for it", () => {
+    const result = plan({
+      filamentsFor: () => [bambuFilament({ id: 502, color: "Mistletoe Green", rgb: "#3F8E43" })],
+    });
+    expect(result.rows).toMatchObject([{ kind: "suggest", filaments: [] }]);
+  });
+
+  it("is linked to a 3DFP spool of Bambu Lab's that fits, sending its tag", () => {
+    const result = plan({ tdfp: [bambuTdSpool()] });
+    expect(result.rows).toMatchObject([
+      { kind: "linked", how: "matched", tdfp: { shortCode: "BBL001" } },
+    ]);
+    expect(result.rows[0]).toMatchObject({ patch: { bambuTagId: "0E8161A3" } });
+  });
+
+  it("sends no tag another spool took, and the one it still has", () => {
+    expect(plan({ spoolease: [bambuSpool({ tagId: "-0E8161A3" })] }).rows).toMatchObject([
+      { kind: "add", tag: null },
+    ]);
+    expect(plan({ spoolease: [bambuSpool({ tagId: "-0E8161A3;0E5F2EA3" })] }).rows).toMatchObject([
+      { kind: "add", tag: "0E5F2EA3" },
+    ]);
+  });
+
+  it("keeps a link whose tag is the spool's other side, in any case, writing nothing", () => {
+    for (const tag of ["0E5F2EA3", "0e5f2ea3"]) {
+      const result = plan({
+        tdfp: [bambuTdSpool({ externalId: "spoolease:7" })],
+        links: [
+          link({
+            spoolease: "7",
+            tdfp: "BBL001",
+            tag,
+            agreed: { spoolease: 983, tdfp: 983 },
+          }),
+        ],
+      });
+      expect(result.rows).toMatchObject([{ kind: "linked", how: "kept", patch: null }]);
+      expect(result.changes).toBe(0);
+    }
+  });
+});
+
+describe("pairing Bambu Lab spools by their tags", () => {
+  it("pairs a 3DFP spool holding the side SpoolEase never read", () => {
+    const result = plan({
+      spoolease: [bambuSpool({ tagId: "0E8161A3" })],
+      tdfp: [bambuTdSpool({ bambuTagId: "0E5F2EA3" })],
+    });
+    expect(pairs(result.rows)).toEqual(["7=BBL001"]);
+  });
+
+  it("pairs by either side's tag, as 3DFP's spool list names it too", () => {
+    const result = plan({
+      spoolease: [bambuSpool(), bambuSpool({ id: "8", tagId: "11111111" })],
+      tdfp: [
+        bambuTdSpool({ shortCode: "BBL002", spoolProperties: { bambu_tag_uid: "0e5f2ea3" } }),
+        bambuTdSpool({ shortCode: "BBL003", bambuTagId: "11111111" }),
+      ],
+    });
+    expect(pairs(result.rows)).toEqual(["7=BBL002", "8=BBL003"]);
+  });
+
+  it("never pairs a 3DFP spool with another tag when SpoolEase knows both sides: it asks", () => {
+    const result = plan({ tdfp: [bambuTdSpool({ bambuTagId: "0AAAAAAA" })] });
+    expect(kinds(result.rows)).toEqual(["ambiguous"]);
+    expect(result.rows[0]).toMatchObject({ anyWay: false });
+  });
+
+  it("pairs one of three spools of one color by its tag and adds the other two", () => {
+    const result = plan({
+      spoolease: [
+        bambuSpool(),
+        bambuSpool({ id: "8", tagId: "11111111", currentWeight: 900 }),
+        bambuSpool({ id: "9", tagId: "22222222", currentWeight: 600 }),
+      ],
+      tdfp: [bambuTdSpool({ bambuTagId: "0E5F2EA3" })],
+    });
+    expect(pairs(result.rows)).toEqual(["7=BBL001"]);
+    expect(result.rows).toMatchObject([
+      { kind: "linked", evidence: "tag" },
+      { kind: "add", spool: { id: "8" }, filamentId: 501, tag: "11111111" },
+      { kind: "add", spool: { id: "9" }, filamentId: 501, tag: "22222222" },
+    ]);
+  });
+
+  it("names a second 3DFP spool holding a linked spool's other tag as a duplicate", () => {
+    const result = plan({
+      tdfp: [
+        bambuTdSpool({ externalId: "spoolease:7" }),
+        bambuTdSpool({ shortCode: "BBL002", spoolProperties: { bambu_tag_uid: "0E5F2EA3" } }),
+      ],
+      links: [
+        link({
+          spoolease: "7",
+          tdfp: "BBL001",
+          tag: "0E8161A3",
+          agreed: { spoolease: 983, tdfp: 983 },
+        }),
+      ],
+    });
+    expect(result.rows).toMatchObject([
+      { kind: "linked", how: "kept" },
+      {
+        kind: "settled",
+        spool: null,
+        tdfp: { shortCode: "BBL002" },
+        why: "duplicate",
+        of: "BBL001",
+        answered: false,
+      },
+    ]);
+    expect(result.changes).toBe(0);
+  });
+});
