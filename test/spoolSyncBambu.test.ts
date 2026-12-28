@@ -244,6 +244,35 @@ describe("pairing Bambu Lab spools by their tags", () => {
     ]);
   });
 
+  it("takes the tag along when a link moves to another 3DFP spool, leaving no duplicate behind", () => {
+    const moved = (bambuTagId: string | undefined, tags = new Map<string, string | null>()) =>
+      plan({
+        tdfp: [
+          bambuTdSpool({ bambuTagId }),
+          bambuTdSpool({ shortCode: "BBL002", bambuTagId: "0E5F2EA3" }),
+        ],
+        links: [link({ spoolease: "7", tdfp: "BBL001", tag: "0E8161A3" })],
+        tags,
+        choices: { link: new Map([["7", "BBL002"]]) },
+      });
+    const listed = moved("0E8161A3");
+    expect(kinds(listed.rows)).toEqual(["unlinked", "linked", "tdfp-only"]);
+    expect(listed.rows.slice(0, 2)).toMatchObject([
+      { kind: "unlinked", reason: "replaced", patch: { bambuTagId: null } },
+      { kind: "linked", tdfp: { shortCode: "BBL002" }, after: { tag: "0E5F2EA3" } },
+    ]);
+    // Unread, the tag the link last left there is taken as still on it.
+    expect(moved(undefined).rows[0]).toMatchObject({
+      kind: "unlinked",
+      patch: { bambuTagId: null },
+    });
+    // Read as none, there's nothing to clear.
+    expect(moved(undefined, new Map([["BBL001", null]])).rows[0]).toMatchObject({
+      kind: "unlinked",
+      patch: null,
+    });
+  });
+
   it("names a second 3DFP spool holding a linked spool's other tag as a duplicate", () => {
     const result = plan({
       tdfp: [

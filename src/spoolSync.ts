@@ -1259,11 +1259,13 @@ export function planSync(input: SyncInput): SyncPlan {
     .filter((row): row is SyncRow => row !== undefined);
   // A 3DFP spool alone holding a linked spool's tag is that spool entered twice: either side's tag of a Bambu Lab spool.
   const linkedRows = spoolRows.filter((row) => row.kind === "linked");
+  // One whose link this run drops isn't: the tag it holds may be one that link left there.
   const tdfpOnly: SyncRow[] = freeTdfp
     .filter((tdfp) => !claimed.has(tdfp.shortCode))
     .map((tdfp): SyncRow => {
       const twin = linkedRows.find(
         (row) =>
+          !unlinkedCodes.has(tdfp.shortCode) &&
           row.tdfp.shortCode !== tdfp.shortCode &&
           (holdsTag(row.spool, tdfpTag(tdfp, facts)) || holdsTag(row.spool, propertiesTag(tdfp))),
       );
@@ -1315,6 +1317,20 @@ export function planSync(input: SyncInput): SyncPlan {
       !relinked.has(`${row.link.spoolease} ${row.tdfp.shortCode}`)
     )
       row.patch = { ...row.patch, externalId: null };
+  // A link that moves to another 3DFP spool takes its tag along: left on the old spool, it would make that one look the
+  // new one's duplicate. 3DFP clears it itself when the new spool's tag is written, but not when that one already held
+  // the spool's other side. Unread, the tag the link last left there is taken as still on it.
+  const linkedSpools = new Map(
+    spoolRows.flatMap((row) => (row.kind === "linked" ? [[row.spool.id, row] as const] : [])),
+  );
+  for (const row of dropped) {
+    if (row.kind !== "unlinked" || !row.tdfp) continue;
+    const moved = linkedSpools.get(row.link.spoolease);
+    if (!moved || moved.tdfp.shortCode === row.tdfp.shortCode) continue;
+    const onTdfp = tdfpTag(row.tdfp, facts);
+    if (holdsTag(moved.spool, onTdfp === undefined ? row.link.tag : onTdfp))
+      row.patch = { ...row.patch, bambuTagId: null };
+  }
   answering.check();
   const planned = [...dropped, ...spoolRows, ...tdfpOnly];
   // A plan of some spools keeps their rows; every other link stays as it was, every other answer too.
