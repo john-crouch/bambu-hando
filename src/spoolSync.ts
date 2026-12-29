@@ -377,7 +377,7 @@ export interface SyncPlan {
   cleanups: Cleanup[];
   /**
    * 3DFP spools whose tag, read one by one (a call each), could tell apart the spools still asked about: candidates
-   * of a SpoolEase spool with a tag, while theirs is unknown.
+   * of a SpoolEase spool with a tag, while theirs is unknown; and those a recorded clean-up would clear a tag from.
    */
   tagReads: string[];
   /** When it was planned: new links are dated with it. */
@@ -1282,10 +1282,36 @@ export function planSync(input: SyncInput): SyncPlan {
     .map((spool) => bySpool.get(spool.id))
     .filter((row): row is SyncRow => row !== undefined);
   const linkedRows = spoolRows.filter((row) => row.kind === "linked");
+  // Whether the tag a recorded clean-up's 3DFP spool holds is the moved spool's, so it goes: as read; unread, as 3DFP's
+  // list names it, else as the failed clear meant to. One the list names for another spool stays: clearing a tag that
+  // isn't the spool's would undo a real one, where one left behind only shows as a duplicate. An unread one is worth a
+  // read (tagReads).
+  const unreadCleanups = new Set<string>();
+  const staleTag = (tdfp: TdfpSpool, moved: SpoolRecord, cleanup: Cleanup): boolean => {
+    const onTdfp = tdfpTag(tdfp, facts);
+    if (onTdfp !== undefined) return holdsTag(moved, onTdfp);
+    unreadCleanups.add(tdfp.shortCode);
+    const listed = propertiesTag(tdfp);
+    return listed ? holdsTag(moved, listed) : cleanup.tag;
+  };
+  // A spool linked to one a moved link's failed clear left its ID on, with no tag of its own to write there: the old
+  // tag goes in the same update, else the record would fall away, once the new link's ID is written, with it still on.
+  for (const row of linkedRows) {
+    const cleanup = cleanups.get(row.tdfp.shortCode);
+    const moved = cleanup && input.spoolease.find((spool) => spool.id === cleanup.spoolease);
+    if (
+      !cleanup ||
+      !moved ||
+      moved === row.spool ||
+      row.tdfp.externalId !== externalIdFor(cleanup.spoolease) ||
+      (row.patch && "bambuTagId" in row.patch)
+    )
+      continue;
+    if (staleTag(row.tdfp, moved, cleanup)) row.patch = { ...row.patch, bambuTagId: null };
+  }
   // One the book recorded a moved link's failed clear of, still naming that SpoolEase spool, now linked to another: the
-  // ID is cleared, and the tag if the clear was to, unless it's known to be another. Only that record tells it apart
-  // from a spool another console named with the same ID. Not one another console links now, nor a used-up one, which
-  // is finished off.
+  // ID is cleared, and the tag when it's that spool's (staleTag). Only that record tells it apart from a spool another
+  // console named with the same ID. Not one another console links now, nor a used-up one, which is finished off.
   const leftover = (tdfp: TdfpSpool): Extract<SyncRow, { kind: "leftover" }> | null => {
     const cleanup = cleanups.get(tdfp.shortCode);
     const linked =
@@ -1302,12 +1328,8 @@ export function planSync(input: SyncInput): SyncPlan {
       answers.has("used-up", tdfpKey(tdfp.shortCode))
     )
       return null;
-    // Unread, it's taken as still the spool's, as the move's own clear took it: 3DFP's list naming another is no
-    // proof, since a tag there is only ever a match.
-    const onTdfp = tdfpTag(tdfp, facts);
     const patch: SpoolPatch = { externalId: null };
-    if (cleanup.tag && (onTdfp === undefined || holdsTag(linked.spool, onTdfp)))
-      patch.bambuTagId = null;
+    if (staleTag(tdfp, linked.spool, cleanup)) patch.bambuTagId = null;
     return {
       kind: "leftover",
       tdfp,
@@ -1431,12 +1453,22 @@ export function planSync(input: SyncInput): SyncPlan {
         !input.linkedElsewhere?.has(cleanup.tdfp)
       );
     }),
-    tagReads: tagsWorthReading(
-      open.filter((spool) => !only || only.has(spool.id)),
-      fits,
-      pairings,
-      facts,
-    ),
+    tagReads: [
+      ...new Set([
+        ...tagsWorthReading(
+          open.filter((spool) => !only || only.has(spool.id)),
+          fits,
+          pairings,
+          facts,
+        ),
+        ...rows.flatMap((row) =>
+          (row.kind === "leftover" || row.kind === "linked") &&
+          unreadCleanups.has(row.tdfp.shortCode)
+            ? [row.tdfp.shortCode]
+            : [],
+        ),
+      ]),
+    ].sort(),
     now: input.now,
   };
 }

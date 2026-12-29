@@ -172,9 +172,7 @@ describe("the spool sync session", () => {
     const basis = await readSyncBasis(api, connection());
     const { plan, reads } = await planWithCalls(api, basis, {}, catalog, NOW);
     expect(reads?.calls).toBe(2);
-    expect(tagNoteLines(reads ?? null)).toEqual([
-      "Read the tags of 2 3DFP spools to tell them apart (2 API calls).",
-    ]);
+    expect(tagNoteLines(reads ?? null)).toEqual(["Read the tags of 2 3DFP spools (2 API calls)."]);
     expect(
       plan.rows.flatMap((row) =>
         row.kind === "linked" ? [`${row.spool.id}=${row.tdfp.shortCode} ${row.evidence}`] : [],

@@ -752,9 +752,7 @@ describe("bambu-hando 3dfp sync", () => {
       twins();
       const { code, stdout } = await sync("--dry-run");
       expect(code).toBe(0);
-      expect(stdout).toContain(
-        "Read the tags of 2 3DFP spools to tell them apart (2 API calls).\n",
-      );
+      expect(stdout).toContain("Read the tags of 2 3DFP spools (2 API calls).\n");
       expect(stdout).toContain(
         "Link      #1 Sunlu PETG 2.0 Vivid Yellow ↔ DEF456 Sunlu PETG Vivid Yellow (same tag)",
       );

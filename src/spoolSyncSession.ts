@@ -244,8 +244,8 @@ async function searchUnfitted(
 
 /**
  * Plans; searches 3DFP for spools nothing in the catalog fits and plans again; then, when spools of one filament
- * nothing else tells apart need their 3DFP tags (A2), reads them (a call each, at most MAX_TAG_READS) into the basis
- * and plans again. searches and reads are null when none was needed.
+ * nothing else tells apart need their 3DFP tags (A2), or a recorded clean-up would clear one unread, reads them (a call
+ * each, at most MAX_TAG_READS) into the basis and plans again. searches and reads are null when none was needed.
  */
 export async function planWithCalls(
   api: FilamentProfilesConnection,
@@ -301,7 +301,7 @@ export function tagNoteLines(reads: TagReads | null): string[] {
   if (reads.calls) {
     const failed = reads.failed ? `, ${reads.failed} failed` : "";
     notes.push(
-      `Read the tags of ${plural(reads.read, "3DFP spool")} to tell them apart (${plural(reads.calls, "API call")}${failed}).`,
+      `Read the tags of ${plural(reads.read, "3DFP spool")} (${plural(reads.calls, "API call")}${failed}).`,
     );
   }
   if (reads.stopped) notes.push(`Tags not read: ${reads.stopped}. The spools below stay asked.`);

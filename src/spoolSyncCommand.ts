@@ -582,7 +582,8 @@ async function planAndApply(
   const catalog = FilamentCatalog.open();
   let plan: SyncPlan;
   // Spools nothing in the catalog fits: 3DFP is searched for their lines (a call a page), then planned again. Spools of
-  // one filament nothing else tells apart: their 3DFP tags are read (a call each), then planned again (A2).
+  // one filament nothing else tells apart, or a recorded clean-up's unread tag: those 3DFP tags are read (a call each),
+  // then planned again (A2).
   let tagNotes: string[];
   try {
     const planned = await planWithCalls(api, basis, choices, catalog, new Date());
