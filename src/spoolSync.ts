@@ -370,7 +370,10 @@ export interface SyncPlan {
   brandAliases: BrandAlias[];
   /** Links of the spools a plan of some spools (`only`) leaves out, kept exactly as they were. */
   carried: SpoolLink[];
-  /** The book's clean-ups still to make, whichever spools the plan is of: those its `leftover` rows make. */
+  /**
+   * The book's clean-ups still owed, whichever spools the plan is of: its `leftover` rows make those whose 3DFP spool is
+   * free now; one asked about, or whose SpoolEase spool's link is, waits for a later run.
+   */
   cleanups: Cleanup[];
   /**
    * 3DFP spools whose tag, read one by one (a call each), could tell apart the spools still asked about: candidates
@@ -1068,7 +1071,8 @@ export function planSync(input: SyncInput): SyncPlan {
     duplicates.has(tdfpKey(tdfp.shortCode));
 
   // A 3DFP spool that names a SpoolEase spool in its external_id is that spool's, when brand and material agree
-  // too (another console's spool #1 is someone else's).
+  // too (another console's spool #1 is someone else's), unless the book knows the ID is one a moved link's clear left.
+  const cleanups = new Map((input.cleanups ?? []).map((cleanup) => [cleanup.tdfp, cleanup]));
   for (const spool of input.spoolease) {
     if (bySpool.has(spool.id) || skipped.has(spool.id)) continue;
     const named = input.tdfp.filter(
@@ -1078,6 +1082,7 @@ export function planSync(input: SyncInput): SyncPlan {
         !answeredApart(tdfp) &&
         !input.linkedElsewhere?.has(tdfp.shortCode) &&
         tdfp.externalId === externalIdFor(spool.id) &&
+        cleanups.get(tdfp.shortCode)?.spoolease !== spool.id &&
         brand(tdfp.brand) === brand(spool.brand) &&
         squash(tdfp.material) === squash(spool.material),
     );
@@ -1277,7 +1282,6 @@ export function planSync(input: SyncInput): SyncPlan {
     .map((spool) => bySpool.get(spool.id))
     .filter((row): row is SyncRow => row !== undefined);
   const linkedRows = spoolRows.filter((row) => row.kind === "linked");
-  const cleanups = new Map((input.cleanups ?? []).map((cleanup) => [cleanup.tdfp, cleanup]));
   // One the book recorded a moved link's failed clear of, still naming that SpoolEase spool, now linked to another: the
   // ID is cleared, and the tag if the clear was to, unless it's known to be another. Only that record tells it apart
   // from a spool another console named with the same ID. Not one another console links now, nor a used-up one, which
@@ -1298,11 +1302,11 @@ export function planSync(input: SyncInput): SyncPlan {
       answers.has("used-up", tdfpKey(tdfp.shortCode))
     )
       return null;
-    // Unread, the tag 3DFP's list names decides; none named, it's taken as the spool's, as the link last left it.
+    // Unread, it's taken as still the spool's, as the move's own clear took it: 3DFP's list naming another is no
+    // proof, since a tag there is only ever a match.
     const onTdfp = tdfpTag(tdfp, facts);
-    const held = onTdfp === undefined ? propertiesTag(tdfp) : onTdfp;
     const patch: SpoolPatch = { externalId: null };
-    if (cleanup.tag && ((onTdfp === undefined && held === null) || holdsTag(linked.spool, held)))
+    if (cleanup.tag && (onTdfp === undefined || holdsTag(linked.spool, onTdfp)))
       patch.bambuTagId = null;
     return {
       kind: "leftover",
@@ -1389,6 +1393,17 @@ export function planSync(input: SyncInput): SyncPlan {
   }
   answering.check();
   const planned = [...dropped, ...spoolRows, ...tdfpOnly];
+  // Where each SpoolEase spool is linked once the plan is applied, a link kept while its question is open included: a
+  // clean-up is owed while its spool still names the ID and isn't linked to it, though no row can make it yet.
+  const linkedTo = new Map(
+    planned.flatMap((row): [string, string][] => {
+      if (row.kind === "linked") return [[row.spool.id, row.tdfp.shortCode]];
+      if (row.kind === "changed" || row.kind === "spoolease-deleted" || row.kind === "replace")
+        return [[row.link.spoolease, row.link.tdfp]];
+      return [];
+    }),
+  );
+  const tdfpByCode = new Map(input.tdfp.map((tdfp) => [tdfp.shortCode, tdfp]));
   // A plan of some spools keeps their rows; every other link stays as it was, every other answer too.
   const rows = only ? planned.filter((row) => only.has(rowSpool(row) ?? "")) : planned;
   const carried = only
@@ -1406,9 +1421,13 @@ export function planSync(input: SyncInput): SyncPlan {
     filaments: [...filamentLinks.values()],
     brandAliases,
     carried,
-    cleanups: planned.flatMap((row) => {
-      const cleanup = row.kind === "leftover" ? cleanups.get(row.tdfp.shortCode) : undefined;
-      return cleanup ? [cleanup] : [];
+    cleanups: [...cleanups.values()].filter((cleanup) => {
+      const to = linkedTo.get(cleanup.spoolease);
+      return (
+        tdfpByCode.get(cleanup.tdfp)?.externalId === externalIdFor(cleanup.spoolease) &&
+        to !== cleanup.tdfp &&
+        !input.linkedElsewhere?.has(cleanup.tdfp)
+      );
     }),
     tagReads: tagsWorthReading(
       open.filter((spool) => !only || only.has(spool.id)),

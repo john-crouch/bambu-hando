@@ -355,12 +355,13 @@ describe("pairing Bambu Lab spools by their tags", () => {
       const other = nextRun("99999999").rows[1];
       expect(other).toMatchObject({ kind: "leftover", patch: { externalId: null } });
       expect(other?.kind === "leftover" && "bambuTagId" in other.patch).toBe(false);
-      // Unread, the tag 3DFP's list names decides.
+      // Unread, the record decides, as the move's own clear did: the tag 3DFP's list names is only ever a match.
       expect(nextRun("unread", {}, "0E8161A3").rows[1]).toMatchObject({
         patch: { externalId: null, bambuTagId: null },
       });
-      const listedOther = nextRun("unread", {}, "99999999").rows[1];
-      expect(listedOther?.kind === "leftover" && "bambuTagId" in listedOther.patch).toBe(false);
+      expect(nextRun("unread", {}, "99999999").rows[1]).toMatchObject({
+        patch: { externalId: null, bambuTagId: null },
+      });
       const none = nextRun(null).rows[1];
       expect(none?.kind === "leftover" && "bambuTagId" in none.patch).toBe(false);
     });
@@ -433,6 +434,73 @@ describe("pairing Bambu Lab spools by their tags", () => {
         expect(result.cleanups).toEqual([]);
       }
       expect(nextRun(undefined, { linkedElsewhere: new Set(["BBL001"]) }).cleanups).toEqual([]);
+      // Linked back to it, the ID is right where it is.
+      const back = nextRun(undefined, { choices: { link: new Map([["7", "BBL001"]]) } });
+      expect(back.rows.some((row) => row.kind === "leftover")).toBe(false);
+      expect(back.cleanups).toEqual([]);
+    });
+
+    it("keeps the record while its 3DFP spool is asked about", () => {
+      // BBL001 fits two other spools of its filament, so it's theirs to ask about first.
+      const asked = nextRun(undefined, {
+        spoolease: [
+          bambuSpool(),
+          bambuSpool({ id: "8", tagId: "11111111" }),
+          bambuSpool({ id: "9", tagId: "22222222" }),
+        ],
+      });
+      expect(kinds(asked.rows)).toEqual(["linked", "ambiguous", "ambiguous"]);
+      expect(asked.cleanups).toEqual([CLEANUP]);
+    });
+
+    it("keeps the record while the SpoolEase spool's link is asked about, and clears it once it's kept", () => {
+      const held = link({
+        spoolease: "7",
+        tdfp: "BBL002",
+        tag: "0E5F2EA3",
+        agreed: { spoolease: 983, tdfp: 983 },
+        fingerprint: {
+          slicerFilament: bambuSpool().slicerFilament,
+          filamentId: bambuTdSpool().filamentId,
+          addedTime: null,
+          spooleaseGrams: 983,
+          tdfpGrams: 983,
+          labelGrams: 1000,
+        },
+      });
+      const changed = (input: Partial<Parameters<typeof planSync>[0]> = {}) =>
+        nextRun(undefined, {
+          links: [held],
+          spoolease: [bambuSpool({ slicerFilament: "Pdifferent" })],
+          ...input,
+        });
+      const asked = changed();
+      expect(kinds(asked.rows)).toEqual(["changed", "tdfp-only"]);
+      expect(asked.cleanups).toEqual([CLEANUP]);
+      // 3DFP's spool moved to another filament is asked about the same way.
+      const moved = (input: Partial<Parameters<typeof planSync>[0]> = {}) =>
+        nextRun(undefined, {
+          links: [held],
+          tdfp: [
+            bambuTdSpool({ externalId: "spoolease:7", bambuTagId: "0E8161A3" }),
+            bambuTdSpool({
+              shortCode: "BBL002",
+              bambuTagId: "0E5F2EA3",
+              externalId: "spoolease:7",
+              filamentId: 999,
+            }),
+          ],
+          ...input,
+        });
+      expect(kinds(moved().rows)).toEqual(["changed", "tdfp-only"]);
+      expect(moved().cleanups).toEqual([CLEANUP]);
+      // Answered, the link is kept or moved to a new spool: BBL001 is still what an old link left.
+      const kept = changed({ choices: { keep: new Set(["7"]) } });
+      expect(kinds(kept.rows)).toEqual(["linked", "leftover"]);
+      expect(kept.cleanups).toEqual([CLEANUP]);
+      const replaced = moved({ choices: { replace: new Set(["7"]) } });
+      expect(kinds(replaced.rows)).toEqual(["replace", "tdfp-only"]);
+      expect(replaced.cleanups).toEqual([CLEANUP]);
     });
 
     it("isn't planned in the run that moves the link: that run's unlink clears it", () => {
@@ -462,6 +530,43 @@ describe("pairing Bambu Lab spools by their tags", () => {
       });
       expect(unlinked.rows.some((row) => row.kind === "leftover")).toBe(false);
       expect(unlinked.cleanups).toEqual([]);
+    });
+
+    it("keeps the record while its SpoolEase spool is linked nowhere, and never links them by that ID", () => {
+      // Unlinked by hand: nothing is linked in its place, and BBL001 still names it.
+      const dropped = nextRun(undefined, { choices: { unlink: new Set(["7"]) } });
+      expect(dropped.rows.some((row) => row.kind === "linked")).toBe(false);
+      expect(dropped.cleanups).toEqual([CLEANUP]);
+      // The run after: BBL001 (renamed since, so no name fits) is no proof of #7's, for all the ID it names.
+      const after = nextRun(undefined, {
+        links: [],
+        tdfp: [
+          bambuTdSpool({
+            externalId: "spoolease:7",
+            color: "Mistletoe Green (10502)",
+            filamentId: 502,
+          }),
+          bambuTdSpool({ shortCode: "BBL002", bambuTagId: "0E5F2EA3", externalId: null }),
+        ],
+      });
+      expect(pairs(after.rows)).not.toContain("7=BBL001");
+      expect(after.cleanups).toEqual([CLEANUP]);
+      // Without the record it's #7's, as any spool naming it is.
+      expect(
+        pairs(
+          nextRun(undefined, {
+            links: [],
+            cleanups: [],
+            tdfp: [
+              bambuTdSpool({
+                externalId: "spoolease:7",
+                color: "Mistletoe Green (10502)",
+                filamentId: 502,
+              }),
+            ],
+          }).rows,
+        ),
+      ).toEqual(["7=BBL001"]);
     });
   });
 
