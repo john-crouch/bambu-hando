@@ -655,6 +655,26 @@ describe("pairing Bambu Lab spools by their tags", () => {
       });
     });
 
+    it("clears the recorded tag though another spool reuses the ID, unless a SpoolEase spool holds it", () => {
+      // #7 deleted and its number given to a new spool with its own tag, kept off 3DFP.
+      const reused = (tag: string) =>
+        nextRun(tag, {
+          spoolease: [bambuSpool({ tagId: "44444444", addedTime: 999_999 })],
+          links: [],
+          tdfp: [bambuTdSpool({ externalId: "spoolease:7", bambuTagId: tag })],
+          choices: { local: new Set(["7"]) },
+        });
+      expect(reused("0E8161A3").rows[1]).toMatchObject({
+        kind: "leftover",
+        of: null,
+        patch: { externalId: null, bambuTagId: null },
+      });
+      // One the record doesn't name stays.
+      const other = reused("33333333").rows[1];
+      expect(other).toMatchObject({ kind: "leftover", patch: { externalId: null } });
+      expect(other?.kind === "leftover" && "bambuTagId" in other.patch).toBe(false);
+    });
+
     it("keeps the record while the spool still names the ID, --only or not, and drops it once it doesn't", () => {
       expect(nextRun().cleanups).toEqual([CLEANUP]);
       const elsewhere = nextRun(undefined, {

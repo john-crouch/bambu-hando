@@ -1284,8 +1284,9 @@ export function planSync(input: SyncInput): SyncPlan {
     .map((spool) => bySpool.get(spool.id))
     .filter((row): row is SyncRow => row !== undefined);
   const linkedRows = spoolRows.filter((row) => row.kind === "linked");
-  // Whether the tag a recorded clean-up's 3DFP spool holds goes: the moved spool's does, as read; with the moved spool
-  // gone from SpoolEase, when it's one the record names, but never a tag a SpoolEase spool holds: that's the spool's.
+  // Whether the tag a recorded clean-up's 3DFP spool holds goes: the moved spool's does, as read; else (the moved spool
+  // gone from SpoolEase, or a spool reusing its ID, which the record can't tell apart) when it's one the record names,
+  // but never a tag a SpoolEase spool holds: that's the spool's.
   // Unread, it's undefined, and the spool is worth a read (tagReads, for the SpoolEase spool the row is of): 3DFP's list
   // names no bambu_tag_id, and its bambu_tag_uid only ever tells a match, so neither proves what's there, and clearing a
   // tag that isn't the spool's would undo a real one.
@@ -1304,7 +1305,7 @@ export function planSync(input: SyncInput): SyncPlan {
       return undefined;
     }
     if (of && holdsTag(of, onTdfp) && of !== moved) return false;
-    if (moved) return holdsTag(moved, onTdfp);
+    if (moved && holdsTag(moved, onTdfp)) return true;
     return (
       cleanup.tag !== null &&
       tagsHold(cleanup.tag, onTdfp) &&
