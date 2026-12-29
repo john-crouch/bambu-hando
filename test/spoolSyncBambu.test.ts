@@ -568,6 +568,31 @@ describe("pairing Bambu Lab spools by their tags", () => {
         ),
       ).toEqual(["7=BBL001"]);
     });
+
+    it("keeps the record when --only leaves out the spool a match would link back to it", () => {
+      const unlinked = {
+        links: [],
+        tdfp: [bambuTdSpool({ externalId: "spoolease:7", bambuTagId: "0E8161A3" })],
+        // Another filament: one like it would take BBL001 by its name.
+        spoolease: [bambuSpool(), bambuSpool({ id: "8", tagId: "11111111", material: "PETG" })],
+      };
+      // Planned in full, #7 is matched to BBL001 again, and the ID is then right where it is.
+      const full = nextRun(undefined, unlinked);
+      expect(pairs(full.rows)).toEqual(["7=BBL001"]);
+      expect(full.cleanups).toEqual([]);
+      // Left out, that match isn't applied: #7 stays linked nowhere, and BBL001 still names it.
+      const scoped = nextRun(undefined, { ...unlinked, choices: { only: new Set(["8"]) } });
+      expect(scoped.carried).toEqual([]);
+      expect(scoped.cleanups).toEqual([CLEANUP]);
+      // Left out while linked back to BBL001, it stays linked there, and the ID is right where it is.
+      const back = nextRun(undefined, {
+        ...unlinked,
+        links: [link({ spoolease: "7", tdfp: "BBL001", tag: "0E8161A3" })],
+        choices: { only: new Set(["8"]) },
+      });
+      expect(back.carried).toEqual([expect.objectContaining({ spoolease: "7", tdfp: "BBL001" })]);
+      expect(back.cleanups).toEqual([]);
+    });
   });
 
   it("names a second 3DFP spool holding a linked spool's other tag as a duplicate", () => {

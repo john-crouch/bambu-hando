@@ -1393,17 +1393,6 @@ export function planSync(input: SyncInput): SyncPlan {
   }
   answering.check();
   const planned = [...dropped, ...spoolRows, ...tdfpOnly];
-  // Where each SpoolEase spool is linked once the plan is applied, a link kept while its question is open included: a
-  // clean-up is owed while its spool still names the ID and isn't linked to it, though no row can make it yet.
-  const linkedTo = new Map(
-    planned.flatMap((row): [string, string][] => {
-      if (row.kind === "linked") return [[row.spool.id, row.tdfp.shortCode]];
-      if (row.kind === "changed" || row.kind === "spoolease-deleted" || row.kind === "replace")
-        return [[row.link.spoolease, row.link.tdfp]];
-      return [];
-    }),
-  );
-  const tdfpByCode = new Map(input.tdfp.map((tdfp) => [tdfp.shortCode, tdfp]));
   // A plan of some spools keeps their rows; every other link stays as it was, every other answer too.
   const rows = only ? planned.filter((row) => only.has(rowSpool(row) ?? "")) : planned;
   const carried = only
@@ -1413,6 +1402,19 @@ export function planSync(input: SyncInput): SyncPlan {
         return link ? [link] : [];
       })
     : [];
+  // Where each SpoolEase spool is linked once the plan is applied, a link kept while its question is open included, and
+  // a spool --only leaves out where it was: a clean-up is owed while its spool still names the ID and isn't linked to
+  // it, though no row can make it yet.
+  const linkedTo = new Map([
+    ...rows.flatMap((row): [string, string][] => {
+      if (row.kind === "linked") return [[row.spool.id, row.tdfp.shortCode]];
+      if (row.kind === "changed" || row.kind === "spoolease-deleted" || row.kind === "replace")
+        return [[row.link.spoolease, row.link.tdfp]];
+      return [];
+    }),
+    ...carried.map((link): [string, string] => [link.spoolease, link.tdfp]),
+  ]);
+  const tdfpByCode = new Map(input.tdfp.map((tdfp) => [tdfp.shortCode, tdfp]));
   return {
     rows,
     calls: planCalls(rows),
