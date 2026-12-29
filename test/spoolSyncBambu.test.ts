@@ -15,6 +15,7 @@ import {
   kinds,
   link,
   NOW,
+  print,
   sePool,
   tdSpool,
 } from "./syncFixtures.js";
@@ -540,6 +541,118 @@ describe("pairing Bambu Lab spools by their tags", () => {
       expect(unread.tagReads).toEqual(["BBL001"]);
       const waiting = row8(unread);
       expect(waiting?.kind === "linked" && "externalId" in (waiting.patch ?? {})).toBe(false);
+    });
+
+    it("is made by the record alone once the moved spool is gone from SpoolEase and linked nowhere", () => {
+      // #7 deleted on SpoolEase and its link gone with it: no run would ever link it to another spool.
+      const gone = (tag: string | null | "unread", recorded = CLEANUP.tag) =>
+        nextRun(tag, {
+          spoolease: [],
+          links: [],
+          tdfp: [
+            bambuTdSpool({
+              externalId: "spoolease:7",
+              ...(tag === "unread" ? {} : { bambuTagId: tag }),
+            }),
+          ],
+          cleanups: [{ ...CLEANUP, tag: recorded }],
+        });
+      const left = (result: ReturnType<typeof gone>) =>
+        result.rows.find((row) => row.kind === "leftover");
+      expect(left(gone("0E8161A3"))).toEqual({
+        kind: "leftover",
+        tdfp: expect.objectContaining({ shortCode: "BBL001" }),
+        spoolease: "7",
+        of: null,
+        patch: { externalId: null, bambuTagId: null },
+      });
+      expect(rowLines(left(gone("0E8161A3")) as SyncRow).join("\n")).toContain(
+        "SpoolEase ID #7 and its tag cleared, #7 is linked to no 3DFP spool now (an earlier sync's update of it didn't go through)",
+      );
+      // A tag the record doesn't name stays, and so does every tag when only the ID was to go.
+      expect(left(gone("33333333"))).toMatchObject({ patch: { externalId: null } });
+      expect(
+        left(gone("33333333"))?.kind === "leftover" &&
+          "bambuTagId" in (left(gone("33333333"))?.patch ?? {}),
+      ).toBe(false);
+      const idOnly = gone("unread", null);
+      expect(left(idOnly)).toMatchObject({ of: null, patch: { externalId: null } });
+      expect(idOnly.tagReads).toEqual([]);
+      // Unread, read first, the record kept meanwhile.
+      const unread = gone("unread");
+      expect(left(unread)).toBeUndefined();
+      expect(unread.tagReads).toEqual(["BBL001"]);
+      expect(unread.cleanups).toEqual([CLEANUP]);
+      // Never a tag a SpoolEase spool holds.
+      const holder = nextRun("0E8161A3", {
+        spoolease: [bambuSpool({ id: "9", tagId: "0E8161A3", material: "PETG", subtype: "HF" })],
+        links: [],
+        tdfp: [bambuTdSpool({ externalId: "spoolease:7", bambuTagId: "0E8161A3" })],
+      });
+      const kept = holder.rows.find((row) => row.kind === "leftover");
+      expect(kept).toMatchObject({ patch: { externalId: null } });
+      expect(kept?.kind === "leftover" && "bambuTagId" in kept.patch).toBe(false);
+    });
+
+    it("waits while a question holds the gone spool's link, and finishes once its link goes on its own", () => {
+      // #7 deleted on SpoolEase with 983 g on its 3DFP spool: asked whether it's used up.
+      const asked = nextRun(undefined, { spoolease: [] });
+      expect(kinds(asked.rows)).toEqual(["spoolease-deleted", "tdfp-only"]);
+      expect(asked.cleanups).toEqual([CLEANUP]);
+      // A new #7 under the reused ID is held meanwhile, and isn't the moved spool.
+      const reused = nextRun(undefined, {
+        spoolease: [bambuSpool({ addedTime: 999_999 })],
+        links: [
+          link({
+            spoolease: "7",
+            tdfp: "BBL002",
+            tag: "0E5F2EA3",
+            agreed: { spoolease: 983, tdfp: 983 },
+            fingerprint: print({ addedTime: 100, spooleaseGrams: 983, tdfpGrams: 983 }),
+          }),
+        ],
+      });
+      expect(kinds(reused.rows)).toEqual(["spoolease-deleted", "settled", "tdfp-only"]);
+      expect(reused.rows[1]).toMatchObject({ why: "held" });
+      expect(reused.cleanups).toEqual([CLEANUP]);
+      // Used up, the link goes without a question, and the record's tag is read first, --only naming #7 by it.
+      const usedUp = nextRun("unread", {
+        spoolease: [],
+        tdfp: [
+          bambuTdSpool({ externalId: "spoolease:7" }),
+          bambuTdSpool({
+            shortCode: "BBL002",
+            bambuTagId: "0E5F2EA3",
+            externalId: "spoolease:7",
+            remainingGrams: 20,
+          }),
+        ],
+        links: [
+          link({
+            spoolease: "7",
+            tdfp: "BBL002",
+            tag: "0E5F2EA3",
+            agreed: { spoolease: 20, tdfp: 20 },
+          }),
+        ],
+        choices: { only: new Set(["7"]) },
+      });
+      expect(kinds(usedUp.rows)).toEqual(["unlinked"]);
+      expect(usedUp.tagReads).toEqual(["BBL001"]);
+    });
+
+    it("is made once the moved spool is settled where it is, kept off 3DFP", () => {
+      const local = nextRun(undefined, {
+        links: [],
+        tdfp: [bambuTdSpool({ externalId: "spoolease:7", bambuTagId: "0E8161A3" })],
+        choices: { local: new Set(["7"]) },
+      });
+      expect(kinds(local.rows)).toEqual(["settled", "leftover"]);
+      expect(local.rows[1]).toMatchObject({
+        spoolease: "7",
+        of: null,
+        patch: { externalId: null, bambuTagId: null },
+      });
     });
 
     it("keeps the record while the spool still names the ID, --only or not, and drops it once it doesn't", () => {

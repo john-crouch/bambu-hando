@@ -306,7 +306,7 @@ describe("prepareImport", () => {
       {
         code: "OLD",
         reason:
-          "it still names SpoolEase spool #7, linked elsewhere now: `bambu-hando 3dfp sync` clears that first",
+          "it still names SpoolEase spool #7 from a link an earlier sync moved: `bambu-hando 3dfp sync` clears that first",
       },
     ]);
   });
@@ -383,17 +383,18 @@ describe("prepareImport", () => {
       ]);
     });
 
-    it("drops a spool a clean-up was recorded for since", async () => {
+    it("drops a spool a clean-up was recorded for since, though the review's copy names no ID", async () => {
+      // Reviewed while it named nothing; a sync linked it to #7 since, then moved #7 on and failed to clear it.
       const prepared = await prepareImport({
         ...base,
         codes: ["izDGMo7fU"],
-        tdfp: [tdSpool({ externalId: "spoolease:7" })],
+        tdfp: [tdSpool({ externalId: null })],
         links: [],
         spoolease: [],
       });
       const cleanup = { tdfp: "izDGMo7fU", spoolease: "7", tag: null };
       expect(recheckImport(prepared, [], [], [cleanup]).dropped.map((d) => d.reason)).toEqual([
-        "it still names SpoolEase spool #7, linked elsewhere now: `bambu-hando 3dfp sync` clears that first",
+        "it still names SpoolEase spool #7 from a link an earlier sync moved: `bambu-hando 3dfp sync` clears that first",
       ]);
     });
   });

@@ -175,6 +175,21 @@ describe("the page's rows", () => {
           "SpoolEase ID #9 cleared, #9 is linked to Z now: an earlier sync's update didn't go through",
       },
     ]);
+    // #9 gone from SpoolEase since, linked nowhere.
+    const gone = pageRows(
+      plan({
+        spoolease: [],
+        tdfp: [td("Y", 300, { externalId: "spoolease:9", bambuTagId: null })],
+        links: [],
+        cleanups: [{ tdfp: "Y", spoolease: "9", tag: null }],
+      }),
+      new Map(),
+    );
+    expect(rowDetail(gone[0]?.row as SyncRow, null).at(-1)).toEqual({
+      label: "Change",
+      value:
+        "SpoolEase ID #9 cleared, #9 is linked to no 3DFP spool now: an earlier sync's update didn't go through",
+    });
   });
 
   it("says a linked spool's update clears an old tag, rather than writes one", () => {

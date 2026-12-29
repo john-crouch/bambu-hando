@@ -559,7 +559,7 @@ function changeText(row: SyncRow): string {
     case "zero":
       return "Set to 0 g and its SpoolEase ID cleared: an earlier sync's update didn't go through";
     case "leftover":
-      return `SpoolEase ID #${row.spoolease} ${"bambuTagId" in row.patch ? "and its tag cleared" : "cleared"}, #${row.spoolease} is linked to ${row.of} now: an earlier sync's update didn't go through`;
+      return `SpoolEase ID #${row.spoolease} ${"bambuTagId" in row.patch ? "and its tag cleared" : "cleared"}, #${row.spoolease} is linked to ${row.of ?? "no 3DFP spool"} now: an earlier sync's update didn't go through`;
     case "settled":
       return {
         "local-only": "Kept off 3DFP, as answered",

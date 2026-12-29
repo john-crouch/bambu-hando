@@ -510,10 +510,11 @@ export function rowLines(row: SyncRow): string[] {
     ];
   if (row.kind === "leftover") {
     const cleared = "bambuTagId" in row.patch ? "and its tag cleared" : "cleared";
+    const now = row.of ?? "no 3DFP spool";
     return [
       labelled(
         "Clean up",
-        `${row.tdfp.shortCode} ${tdName(row.tdfp)}: SpoolEase ID #${row.spoolease} ${cleared}, #${row.spoolease} is linked to ${row.of} now (an earlier sync's update of it didn't go through)`,
+        `${row.tdfp.shortCode} ${tdName(row.tdfp)}: SpoolEase ID #${row.spoolease} ${cleared}, #${row.spoolease} is linked to ${now} now (an earlier sync's update of it didn't go through)`,
       ),
     ];
   }

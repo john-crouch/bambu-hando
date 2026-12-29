@@ -337,10 +337,11 @@ export type SyncRow =
    */
   | { kind: "zero"; tdfp: TdfpSpool; patch: SpoolPatch }
   /**
-   * Clears what a 3DFP spool still holds of a SpoolEase spool now linked to another one (`of`): its ID, and the tag
-   * when it's that spool's, as read. An earlier sync's update of it, as the link moved, didn't go through.
+   * Clears what a 3DFP spool still holds of a SpoolEase spool now linked to another one (`of`), or to none for good
+   * (`of` null: gone from SpoolEase, or settled where it is): its ID, and the tag when it's that spool's, as read. An
+   * earlier sync's update of it, as the link moved, didn't go through.
    */
-  | { kind: "leftover"; tdfp: TdfpSpool; spoolease: string; of: string; patch: SpoolPatch }
+  | { kind: "leftover"; tdfp: TdfpSpool; spoolease: string; of: string | null; patch: SpoolPatch }
   /** A question: the 3DFP spool this one was linked to was deleted, with filament left on SpoolEase's. */
   | { kind: "tdfp-deleted"; spool: SpoolRecord; grams: number | null }
   /**
@@ -1292,15 +1293,17 @@ export function planSync(input: SyncInput): SyncPlan {
   const staleTag = (
     tdfp: TdfpSpool,
     cleanup: Cleanup,
-    of: SpoolRecord,
+    of: SpoolRecord | undefined,
     moved: SpoolRecord | undefined,
   ): boolean | undefined => {
+    // Gone, with only the ID to go: no tag would be, so none is worth a read.
+    if (!moved && cleanup.tag === null) return false;
     const onTdfp = tdfpTag(tdfp, facts);
     if (onTdfp === undefined) {
-      unreadCleanups.set(tdfp.shortCode, of.id);
+      unreadCleanups.set(tdfp.shortCode, of?.id ?? cleanup.spoolease);
       return undefined;
     }
-    if (holdsTag(of, onTdfp) && of !== moved) return false;
+    if (of && holdsTag(of, onTdfp) && of !== moved) return false;
     if (moved) return holdsTag(moved, onTdfp);
     return (
       cleanup.tag !== null &&
@@ -1328,34 +1331,41 @@ export function planSync(input: SyncInput): SyncPlan {
       row.patch = Object.keys(rest).length ? rest : null;
     }
   }
-  // One the book recorded a moved link's failed clear of, still naming that SpoolEase spool, now linked to another: the
-  // ID is cleared, and the tag when it's that spool's (staleTag), once read. Only that record tells it apart from a spool
-  // another console named with the same ID. Not one another console links now, nor a used-up one, which is finished off.
+  // One the book recorded a moved link's failed clear of, still naming that SpoolEase spool, now linked to another, or
+  // to none for good (gone from SpoolEase with no question keeping its link, or settled where it is): the ID is cleared,
+  // and the tag when it's that spool's (staleTag), once read. Only that record tells it apart from a spool another
+  // console named with the same ID. Not one another console links now, nor a used-up one, which is finished off.
   const leftover = (tdfp: TdfpSpool): Extract<SyncRow, { kind: "leftover" }> | null => {
     const cleanup = cleanups.get(tdfp.shortCode);
-    const linked =
-      cleanup &&
-      linkedRows.find(
-        (row) => row.spool.id === cleanup.spoolease && row.tdfp.shortCode !== tdfp.shortCode,
-      );
+    if (!cleanup) return null;
+    const linked = linkedRows.find(
+      (row) => row.spool.id === cleanup.spoolease && row.tdfp.shortCode !== tdfp.shortCode,
+    );
+    const present = seById.get(cleanup.spoolease);
+    const row = bySpool.get(cleanup.spoolease);
+    const free = present
+      ? row?.kind === "settled" && row.why !== "held"
+      : !dropped.some(
+          (each) => each.kind === "spoolease-deleted" && each.link.spoolease === cleanup.spoolease,
+        );
     if (
-      !cleanup ||
-      !linked ||
+      !(linked || free) ||
       tdfp.externalId !== externalIdFor(cleanup.spoolease) ||
       unlinkedCodes.has(tdfp.shortCode) ||
       input.linkedElsewhere?.has(tdfp.shortCode) ||
       answers.has("used-up", tdfpKey(tdfp.shortCode))
     )
       return null;
-    const stale = staleTag(tdfp, cleanup, linked.spool, linked.spool);
+    const moved = linked?.spool ?? present;
+    const stale = staleTag(tdfp, cleanup, moved, moved);
     if (stale === undefined) return null;
     const patch: SpoolPatch = { externalId: null };
     if (stale) patch.bambuTagId = null;
     return {
       kind: "leftover",
       tdfp,
-      spoolease: linked.spool.id,
-      of: linked.tdfp.shortCode,
+      spoolease: cleanup.spoolease,
+      of: linked?.tdfp.shortCode ?? null,
       patch,
     };
   };
