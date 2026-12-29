@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { tagUids } from "../src/spoolEvidence.js";
 import { addCandidates, planSync, type SyncRow, spoolsMatch } from "../src/spoolSync.js";
+import { rowLines } from "../src/spoolSyncCommand.js";
 import { outcomeTarget, planSignature } from "../src/spoolSyncSession.js";
 import {
   bambuFilament,
@@ -348,40 +349,43 @@ describe("pairing Bambu Lab spools by their tags", () => {
       expect(result.calls).toBe(1);
     });
 
-    it("clears an unread tag too, and leaves one known to be another spool's", () => {
-      expect(nextRun("unread").rows[1]).toMatchObject({
-        patch: { externalId: null, bambuTagId: null },
-      });
-      const other = nextRun("99999999").rows[1];
-      expect(other).toMatchObject({ kind: "leftover", patch: { externalId: null } });
-      expect(other?.kind === "leftover" && "bambuTagId" in other.patch).toBe(false);
-      // Unread, the list's tag decides when it names one: the spool's goes, another's stays, since clearing a tag
-      // that isn't the spool's would undo a real one, where one left behind only shows as a duplicate.
-      expect(nextRun("unread", {}, "0E8161A3").rows[1]).toMatchObject({
-        patch: { externalId: null, bambuTagId: null },
-      });
-      const listedOther = nextRun("unread", {}, "99999999").rows[1];
-      expect(listedOther).toMatchObject({ kind: "leftover", patch: { externalId: null } });
-      expect(listedOther?.kind === "leftover" && "bambuTagId" in listedOther.patch).toBe(false);
-      const none = nextRun(null).rows[1];
-      expect(none?.kind === "leftover" && "bambuTagId" in none.patch).toBe(false);
+    it("waits for an unread tag to be read, whatever the list or the record says", () => {
+      // 3DFP's list names no bambu_tag_id, and its bambu_tag_uid only ever tells a match: neither proves what's there.
+      for (const listed of [undefined, "0E8161A3", "99999999"]) {
+        for (const tag of [true, false]) {
+          const result = nextRun("unread", { cleanups: [{ ...CLEANUP, tag }] }, listed);
+          // Shown as before there was a record (a duplicate when the list names the spool's tag), nothing written.
+          expect(result.rows.some((row) => row.kind === "leftover")).toBe(false);
+          expect(result.tagReads).toEqual(["BBL001"]);
+          expect(result.cleanups).toEqual([{ ...CLEANUP, tag }]);
+          expect(result.calls).toBe(0);
+        }
+      }
     });
 
-    it("has an unread tag read before clearing it, and a read one decides", () => {
-      expect(nextRun("unread").tagReads).toEqual(["BBL001"]);
-      expect(nextRun().tagReads).toEqual([]);
-      // Read, the spool's own goes and another's stays, whatever the list or the record says.
+    it("takes the tag as read: the spool's own goes, another's stays, whatever the record says", () => {
       const read = (tag: string | null, cleanup = CLEANUP) =>
-        nextRun("unread", { tags: new Map([["BBL001", tag]]), cleanups: [cleanup] }, "99999999")
-          .rows[1];
-      expect(read("0E8161A3")).toMatchObject({ patch: { externalId: null, bambuTagId: null } });
-      expect(read("0E8161A3", { ...CLEANUP, tag: false })).toMatchObject({
-        patch: { externalId: null, bambuTagId: null },
-      });
-      const other = read("99999999");
-      expect(other?.kind === "leftover" && "bambuTagId" in other.patch).toBe(false);
-      expect(nextRun("unread", { tags: new Map([["BBL001", null]]) }).tagReads).toEqual([]);
-      // Under --only, only for the spools the plan is of.
+        nextRun("unread", { tags: new Map([["BBL001", tag]]), cleanups: [cleanup] }, "99999999");
+      for (const flag of [true, false]) {
+        const own = read("0E8161A3", { ...CLEANUP, tag: flag });
+        expect(own.rows[1]).toMatchObject({ patch: { externalId: null, bambuTagId: null } });
+        expect(own.tagReads).toEqual([]);
+        for (const kept of [
+          read("99999999", { ...CLEANUP, tag: flag }),
+          read(null, { ...CLEANUP, tag: flag }),
+        ]) {
+          expect(kept.rows[1]).toEqual(
+            expect.objectContaining({ kind: "leftover", patch: { externalId: null } }),
+          );
+          expect(kept.tagReads).toEqual([]);
+        }
+      }
+      // As 3DFP gave it with the spool, too.
+      const other = nextRun("99999999").rows[1];
+      expect(other).toEqual(
+        expect.objectContaining({ kind: "leftover", patch: { externalId: null } }),
+      );
+      // Under --only, read only for the spools the plan is of.
       expect(
         nextRun("unread", {
           spoolease: [bambuSpool(), bambuSpool({ id: "8", tagId: "11111111", material: "PETG" })],
@@ -432,19 +436,6 @@ describe("pairing Bambu Lab spools by their tags", () => {
       expect(result.cleanups).toEqual([]);
     });
 
-    it("clears a tag nothing names only when the failed clear was to, and the spool's own either way", () => {
-      expect(nextRun("unread", { cleanups: [{ ...CLEANUP, tag: false }] }).rows[1]).toEqual(
-        expect.objectContaining({ kind: "leftover", patch: { externalId: null } }),
-      );
-      // The move's clear may have taken the tag for none, unread; BBL001 holds #7's all the same.
-      expect(nextRun(undefined, { cleanups: [{ ...CLEANUP, tag: false }] }).rows[1]).toMatchObject({
-        patch: { externalId: null, bambuTagId: null },
-      });
-      expect(
-        nextRun("unread", { cleanups: [{ ...CLEANUP, tag: false }] }, "0E8161A3").rows[1],
-      ).toMatchObject({ patch: { externalId: null, bambuTagId: null } });
-    });
-
     it("goes with the update of another spool linked to it, when that one writes no tag over it", () => {
       const taken = (tagId: string, oldTag: string | "unread" = "0E8161A3") =>
         nextRun(oldTag, {
@@ -453,23 +444,33 @@ describe("pairing Bambu Lab spools by their tags", () => {
         });
       const tagless = taken("");
       expect(pairs(tagless.rows)).toEqual(["7=BBL002", "8=BBL001"]);
-      expect(
-        tagless.rows.find((row) => row.kind === "linked" && row.spool.id === "8"),
-      ).toMatchObject({
+      const row8 = tagless.rows.find((row) => row.kind === "linked" && row.spool.id === "8");
+      expect(row8).toMatchObject({
         patch: { externalId: "spoolease:8", bambuTagId: null },
       });
+      // Said as a clear, not a tag written.
+      const said = rowLines(row8 as SyncRow).join("\n");
+      expect(said).toContain("SpoolEase ID written to 3DFP, an old tag cleared from it");
+      expect(said).not.toContain("tag and");
       // Its own tag replaces the old one on 3DFP anyway.
       expect(
         taken("11111111").rows.find((row) => row.kind === "linked" && row.spool.id === "8"),
       ).toMatchObject({
         patch: { externalId: "spoolease:8", bambuTagId: "11111111" },
       });
-      // Another spool's tag stays, and an unread one is read first.
+      // Another spool's tag stays.
       const other = taken("", "99999999").rows.find(
         (row) => row.kind === "linked" && row.spool.id === "8",
       );
       expect(other?.kind === "linked" && other.patch && "bambuTagId" in other.patch).toBe(false);
-      expect(taken("", "unread").tagReads).toEqual(["BBL001"]);
+      // Unread, it's read first, and the new ID waits for it: written, it would end the record with the tag on.
+      const unread = taken("", "unread");
+      expect(unread.tagReads).toEqual(["BBL001"]);
+      const waiting = unread.rows.find((row) => row.kind === "linked" && row.spool.id === "8");
+      expect(waiting).toMatchObject({ kind: "linked", how: "matched" });
+      expect(waiting?.kind === "linked" && "externalId" in (waiting.patch ?? {})).toBe(false);
+      expect(waiting?.kind === "linked" && "bambuTagId" in (waiting.patch ?? {})).toBe(false);
+      expect(unread.cleanups).toEqual([CLEANUP]);
       // Its ID cleared some other way, the record says nothing more of it.
       const cleared = nextRun(undefined, {
         spoolease: [bambuSpool(), bambuSpool({ id: "8", tagId: "" })],
@@ -482,6 +483,35 @@ describe("pairing Bambu Lab spools by their tags", () => {
       expect(cleared?.kind === "linked" && cleared.patch && "bambuTagId" in cleared.patch).toBe(
         false,
       );
+    });
+
+    it("goes by the record when the moved spool is gone from SpoolEase, never over the new link's own tag", () => {
+      // #7 deleted on SpoolEase (its link held while that's asked), #8 linked to BBL001 by name.
+      const gone = (tagId: string, tag: string | null | "unread", flag = true) =>
+        nextRun(tag, {
+          spoolease: [bambuSpool({ id: "8", tagId })],
+          cleanups: [{ ...CLEANUP, tag: flag }],
+        });
+      const row8 = (result: ReturnType<typeof gone>) =>
+        result.rows.find((row) => row.kind === "linked" && row.spool.id === "8");
+      expect(kinds(gone("", "0E8161A3").rows)).toEqual(["spoolease-deleted", "linked"]);
+      expect(row8(gone("", "0E8161A3"))).toMatchObject({
+        patch: { externalId: "spoolease:8", bambuTagId: null },
+      });
+      const unflagged = row8(gone("", "0E8161A3", false));
+      expect(
+        unflagged?.kind === "linked" && unflagged.patch && "bambuTagId" in unflagged.patch,
+      ).toBe(false);
+      const none = row8(gone("", null));
+      expect(none?.kind === "linked" && none.patch && "bambuTagId" in none.patch).toBe(false);
+      // The tag there is #8's: it stays.
+      const own = row8(gone("11111111", "11111111"));
+      expect(own?.kind === "linked" && own.patch && "bambuTagId" in own.patch).toBe(false);
+      // Unread, read first.
+      const unread = gone("", "unread");
+      expect(unread.tagReads).toEqual(["BBL001"]);
+      const waiting = row8(unread);
+      expect(waiting?.kind === "linked" && "externalId" in (waiting.patch ?? {})).toBe(false);
     });
 
     it("keeps the record while the spool still names the ID, --only or not, and drops it once it doesn't", () => {

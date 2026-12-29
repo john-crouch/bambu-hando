@@ -266,15 +266,23 @@ function evidenceLine(spool: SpoolRecord, candidates: readonly TdfpSpool[]): str
   ].join("; ");
 }
 
-function rowLines(row: SyncRow): string[] {
+/** A plan row as the plan prints it: one line, or several for a question. */
+export function rowLines(row: SyncRow): string[] {
   if (row.kind === "linked") {
     const left = remainingGrams(row.spool);
     const weight = weightText(row.weight, row.tdfp, left);
+    // A null tag is a clear: an old tag a moved link's failed clear left there.
     const written = [
-      row.patch?.bambuTagId !== undefined ? "tag" : null,
+      typeof row.patch?.bambuTagId === "string" ? "tag" : null,
       row.patch?.externalId !== undefined ? "SpoolEase ID" : null,
     ].filter(Boolean);
-    const tag = written.length ? `${written.join(" and ")} written to 3DFP` : null;
+    const tag =
+      [
+        written.length ? `${written.join(" and ")} written to 3DFP` : null,
+        row.patch?.bambuTagId === null ? "an old tag cleared from it" : null,
+      ]
+        .filter(Boolean)
+        .join(", ") || null;
     if (row.before === null) {
       const why =
         row.how === "chosen"

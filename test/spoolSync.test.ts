@@ -780,7 +780,11 @@ describe("applySync", () => {
     const plan = (leftBehind: string) =>
       planSync({
         spoolease: [sePool()],
-        tdfp: [tdSpool(), tdSpool({ shortCode: leftBehind, externalId: "spoolease:1" })],
+        // Its tag known (none): an unread one is read before the clean-up.
+        tdfp: [
+          tdSpool(),
+          tdSpool({ shortCode: leftBehind, externalId: "spoolease:1", bambuTagId: null }),
+        ],
         links: [link()],
         cleanups: [{ tdfp: leftBehind, spoolease: "1", tag: true }],
         now: NOW,

@@ -177,6 +177,21 @@ describe("the page's rows", () => {
     ]);
   });
 
+  it("says a linked spool's update clears an old tag, rather than writes one", () => {
+    const linked = plan({
+      spoolease: [se("9", 300)],
+      tdfp: [td("Z", 300)],
+      links: [
+        link({ spoolease: "9", tdfp: "Z", tag: null, agreed: { spoolease: 300, tdfp: 300 } }),
+      ],
+    }).rows[0] as Extract<SyncRow, { kind: "linked" }>;
+    const change = (patch: Extract<SyncRow, { kind: "linked" }>["patch"]) =>
+      rowDetail({ ...linked, patch }, null).find((line) => line.label === "Change")?.value;
+    expect(change({ bambuTagId: null })).toContain("an old tag cleared from its 3DFP spool");
+    expect(change({ bambuTagId: null })).not.toContain("its tag written");
+    expect(change({ bambuTagId: "0E8161A3" })).toContain("its tag written to 3DFP");
+  });
+
   it("shows a question's evidence and the answer it still needs", () => {
     const [first] = plan().rows;
     expect(rowDetail(first as SyncRow, null)).toEqual([

@@ -304,7 +304,10 @@ export function tagNoteLines(reads: TagReads | null): string[] {
       `Read the tags of ${plural(reads.read, "3DFP spool")} (${plural(reads.calls, "API call")}${failed}).`,
     );
   }
-  if (reads.stopped) notes.push(`Tags not read: ${reads.stopped}. The spools below stay asked.`);
+  if (reads.stopped)
+    notes.push(
+      `Tags not read: ${reads.stopped}. The spools below stay asked, and a clean-up waiting on one waits.`,
+    );
   else if (reads.left) notes.push(`${plural(reads.left, "more tag")} to read on the next run.`);
   if (reads.warning) notes.push(`Warning: ${reads.warning}.`);
   return notes;

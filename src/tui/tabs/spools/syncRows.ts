@@ -531,7 +531,13 @@ function changeText(row: SyncRow): string {
               : row.evidence
                 ? `linked: ${EVIDENCE_WHY[row.evidence]}`
                 : "linked: same brand, material and color";
-      const tag = row.patch?.bambuTagId !== undefined ? "its tag written to 3DFP" : null;
+      // A null tag is a clear: an old tag a moved link's failed clear left there.
+      const tag =
+        row.patch?.bambuTagId === null
+          ? "an old tag cleared from its 3DFP spool"
+          : row.patch?.bambuTagId !== undefined
+            ? "its tag written to 3DFP"
+            : null;
       return [why, weightText(row), tag].filter(Boolean).join("; ");
     }
     case "add": {

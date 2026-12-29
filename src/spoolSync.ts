@@ -377,7 +377,7 @@ export interface SyncPlan {
   cleanups: Cleanup[];
   /**
    * 3DFP spools whose tag, read one by one (a call each), could tell apart the spools still asked about: candidates
-   * of a SpoolEase spool with a tag, while theirs is unknown; and those a recorded clean-up would clear a tag from.
+   * of a SpoolEase spool with a tag, while theirs is unknown; and those a recorded clean-up waits on.
    */
   tagReads: string[];
   /** When it was planned: new links are dated with it. */
@@ -1282,36 +1282,49 @@ export function planSync(input: SyncInput): SyncPlan {
     .map((spool) => bySpool.get(spool.id))
     .filter((row): row is SyncRow => row !== undefined);
   const linkedRows = spoolRows.filter((row) => row.kind === "linked");
-  // Whether the tag a recorded clean-up's 3DFP spool holds is the moved spool's, so it goes: as read; unread, as 3DFP's
-  // list names it, else as the failed clear meant to. One the list names for another spool stays: clearing a tag that
-  // isn't the spool's would undo a real one, where one left behind only shows as a duplicate. An unread one is worth a
-  // read (tagReads).
-  const unreadCleanups = new Set<string>();
-  const staleTag = (tdfp: TdfpSpool, moved: SpoolRecord, cleanup: Cleanup): boolean => {
+  // Whether the tag a recorded clean-up's 3DFP spool holds goes: the moved spool's does, as read; with the moved spool
+  // gone from SpoolEase, as the failed clear meant to, but never the tag of the spool linked there now. Unread, it's
+  // undefined, and the spool is worth a read (tagReads, for the SpoolEase spool the row is of): 3DFP's list names no
+  // bambu_tag_id, and its bambu_tag_uid only ever tells a match, so neither proves what's there, and clearing a tag that
+  // isn't the spool's would undo a real one.
+  const unreadCleanups = new Map<string, string>();
+  const staleTag = (
+    tdfp: TdfpSpool,
+    cleanup: Cleanup,
+    of: SpoolRecord,
+    moved: SpoolRecord | undefined,
+  ): boolean | undefined => {
     const onTdfp = tdfpTag(tdfp, facts);
-    if (onTdfp !== undefined) return holdsTag(moved, onTdfp);
-    unreadCleanups.add(tdfp.shortCode);
-    const listed = propertiesTag(tdfp);
-    return listed ? holdsTag(moved, listed) : cleanup.tag;
+    if (onTdfp === undefined) {
+      unreadCleanups.set(tdfp.shortCode, of.id);
+      return undefined;
+    }
+    if (holdsTag(of, onTdfp) && of !== moved) return false;
+    return moved ? holdsTag(moved, onTdfp) : Boolean(onTdfp) && cleanup.tag;
   };
   // A spool linked to one a moved link's failed clear left its ID on, with no tag of its own to write there: the old
   // tag goes in the same update, else the record would fall away, once the new link's ID is written, with it still on.
+  // Unread, the ID waits for the read, and the record with it.
   for (const row of linkedRows) {
     const cleanup = cleanups.get(row.tdfp.shortCode);
-    const moved = cleanup && input.spoolease.find((spool) => spool.id === cleanup.spoolease);
     if (
       !cleanup ||
-      !moved ||
-      moved === row.spool ||
+      cleanup.spoolease === row.spool.id ||
       row.tdfp.externalId !== externalIdFor(cleanup.spoolease) ||
       (row.patch && "bambuTagId" in row.patch)
     )
       continue;
-    if (staleTag(row.tdfp, moved, cleanup)) row.patch = { ...row.patch, bambuTagId: null };
+    const moved = input.spoolease.find((spool) => spool.id === cleanup.spoolease);
+    const stale = staleTag(row.tdfp, cleanup, row.spool, moved);
+    if (stale) row.patch = { ...row.patch, bambuTagId: null };
+    else if (stale === undefined && row.patch) {
+      const { externalId: _, ...rest } = row.patch;
+      row.patch = Object.keys(rest).length ? rest : null;
+    }
   }
   // One the book recorded a moved link's failed clear of, still naming that SpoolEase spool, now linked to another: the
-  // ID is cleared, and the tag when it's that spool's (staleTag). Only that record tells it apart from a spool another
-  // console named with the same ID. Not one another console links now, nor a used-up one, which is finished off.
+  // ID is cleared, and the tag when it's that spool's (staleTag), once read. Only that record tells it apart from a spool
+  // another console named with the same ID. Not one another console links now, nor a used-up one, which is finished off.
   const leftover = (tdfp: TdfpSpool): Extract<SyncRow, { kind: "leftover" }> | null => {
     const cleanup = cleanups.get(tdfp.shortCode);
     const linked =
@@ -1328,8 +1341,10 @@ export function planSync(input: SyncInput): SyncPlan {
       answers.has("used-up", tdfpKey(tdfp.shortCode))
     )
       return null;
+    const stale = staleTag(tdfp, cleanup, linked.spool, linked.spool);
+    if (stale === undefined) return null;
     const patch: SpoolPatch = { externalId: null };
-    if (staleTag(tdfp, linked.spool, cleanup)) patch.bambuTagId = null;
+    if (stale) patch.bambuTagId = null;
     return {
       kind: "leftover",
       tdfp,
@@ -1461,12 +1476,9 @@ export function planSync(input: SyncInput): SyncPlan {
           pairings,
           facts,
         ),
-        ...rows.flatMap((row) =>
-          (row.kind === "leftover" || row.kind === "linked") &&
-          unreadCleanups.has(row.tdfp.shortCode)
-            ? [row.tdfp.shortCode]
-            : [],
-        ),
+        ...[...unreadCleanups]
+          .filter(([, spoolId]) => !only || only.has(spoolId))
+          .map(([code]) => code),
       ]),
     ].sort(),
     now: input.now,
