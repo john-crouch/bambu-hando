@@ -45,6 +45,7 @@ export function planOf(
     spoolease: basis.spoolease,
     tdfp: basis.tdfp,
     links: basis.book.links,
+    cleanups: basis.book.cleanups,
     choices,
     filamentsFor: () => filaments,
     now: NOW,

@@ -59,7 +59,7 @@ export function isQuestion(row: SyncRow): boolean {
   return QUESTIONS.has(row.kind);
 }
 
-/** The SpoolEase spool a row is about; null for a 3DFP spool alone. */
+/** The SpoolEase spool a row is about; null for a 3DFP spool alone (a leftover's spool has its linked row). */
 export function spoolIdOf(row: SyncRow): string | null {
   switch (row.kind) {
     case "spoolease-deleted":
@@ -68,6 +68,7 @@ export function spoolIdOf(row: SyncRow): string | null {
     case "settled":
       return row.spool?.id ?? null;
     case "zero":
+    case "leftover":
     case "tdfp-only":
       return null;
     default:
@@ -79,7 +80,8 @@ export function spoolIdOf(row: SyncRow): string | null {
 export function rowKey(row: SyncRow): string {
   const id = spoolIdOf(row);
   if (id !== null) return `spool:${id}`;
-  if (row.kind === "zero" || row.kind === "tdfp-only") return `tdfp:${row.tdfp.shortCode}`;
+  if (row.kind === "zero" || row.kind === "leftover" || row.kind === "tdfp-only")
+    return `tdfp:${row.tdfp.shortCode}`;
   return `tdfp:${row.kind === "settled" ? (row.tdfp?.shortCode ?? "") : ""}`;
 }
 
@@ -351,6 +353,7 @@ export function isChange(row: SyncRow): boolean {
     case "replace":
     case "unlinked":
     case "zero":
+    case "leftover":
       return true;
     case "settled":
       return row.answered;
@@ -395,6 +398,8 @@ export function rowStatus(row: SyncRow): { text: string; tone: Tone } {
       return { text: "unlink", tone: "accent" };
     case "zero":
       return { text: "finish", tone: "accent" };
+    case "leftover":
+      return { text: "clean up", tone: "accent" };
     case "settled":
       return row.why === "duplicate"
         ? { text: "duplicate", tone: "muted" }
@@ -422,6 +427,7 @@ export function rowTitle(row: SyncRow): string {
           ? `${row.tdfp.shortCode} ${tdName(row.tdfp)}`
           : "";
     case "zero":
+    case "leftover":
     case "tdfp-only":
       return `${row.tdfp.shortCode} ${tdName(row.tdfp)}`;
     default:
@@ -447,7 +453,7 @@ export function rowCode(row: SyncRow): string {
     case "variant":
       return row.candidates[0]?.shortCode ?? "";
     default:
-      // A 3DFP spool alone (zero, tdfp-only) has its code in its name already.
+      // A 3DFP spool alone (zero, leftover, tdfp-only) has its code in its name already.
       return "";
   }
 }
@@ -525,7 +531,13 @@ function changeText(row: SyncRow): string {
               : row.evidence
                 ? `linked: ${EVIDENCE_WHY[row.evidence]}`
                 : "linked: same brand, material and color";
-      const tag = row.patch?.bambuTagId !== undefined ? "its tag written to 3DFP" : null;
+      // A null tag is a clear: an old tag a moved link's failed clear left there.
+      const tag =
+        row.patch?.bambuTagId === null
+          ? "an old tag cleared from its 3DFP spool"
+          : row.patch?.bambuTagId !== undefined
+            ? "its tag written to 3DFP"
+            : null;
       return [why, weightText(row), tag].filter(Boolean).join("; ");
     }
     case "add": {
@@ -546,6 +558,8 @@ function changeText(row: SyncRow): string {
       }[row.reason];
     case "zero":
       return "Set to 0 g and its SpoolEase ID cleared: an earlier sync's update didn't go through";
+    case "leftover":
+      return `SpoolEase ID #${row.spoolease} ${"bambuTagId" in row.patch ? "and its tag cleared" : "cleared"}, #${row.spoolease} is linked to ${row.of ?? "no 3DFP spool"} now: an earlier sync's update didn't go through`;
     case "settled":
       return {
         "local-only": "Kept off 3DFP, as answered",
@@ -567,7 +581,7 @@ export function rowDetail(row: SyncRow, answered: Answered | null): DetailRow[] 
   if (row.kind === "linked" || row.kind === "changed" || row.kind === "spoolease-deleted")
     sides.push(...tdRows(row.tdfp));
   else if (row.kind === "replace") sides.push(...tdRows(row.old));
-  else if ((row.kind === "zero" || row.kind === "tdfp-only") && row.tdfp)
+  else if ((row.kind === "zero" || row.kind === "leftover" || row.kind === "tdfp-only") && row.tdfp)
     sides.push(...tdRows(row.tdfp));
   else if (row.kind === "settled" && row.tdfp) sides.push(...tdRows(row.tdfp));
   const answerRow: DetailRow[] = answered

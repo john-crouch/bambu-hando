@@ -102,3 +102,61 @@ export const filamentLink = (overrides: Partial<FilamentLink> = {}): FilamentLin
 });
 
 export const kinds = (rows: SyncRow[]) => rows.map((row) => row.kind);
+
+/**
+ * A spool SpoolEase made from a Bambu Lab tag, as a real console keeps it: brand "Bambu", the color's code in its
+ * name, a tag on each side of the spool; 1233 g on a 250 g core, so 983 g left.
+ */
+export function bambuSpool(overrides: Partial<SpoolRecord> = {}): SpoolRecord {
+  return {
+    id: "7",
+    tagId: "0E8161A3;0E5F2EA3",
+    material: "PLA",
+    subtype: "Basic",
+    colorName: "Bambu Green (10501)",
+    colorCodes: ["00AE42FF"],
+    note: "",
+    brand: "Bambu",
+    labelWeight: 1000,
+    coreWeight: 250,
+    fullWeight: 1233,
+    currentWeight: 1233,
+    consumedSinceWeighed: 0,
+    slicerFilament: "GFA00",
+    addedTime: 1798426415,
+    location: "",
+    dataOrigin: "Bambu Lab",
+    ...overrides,
+  };
+}
+
+/** Bambu Lab's PLA Basic Bambu Green as 3DFP's catalog names it: the color with Bambu Lab's code, as SpoolEase does. */
+export function bambuFilament(overrides: Partial<TdfpFilament> = {}): TdfpFilament {
+  return filament({
+    id: 501,
+    brandKey: "bambu-lab",
+    brandName: "Bambu Lab",
+    materialKey: "pla",
+    material: "PLA",
+    materialTypeKey: "basic",
+    materialType: "Basic",
+    color: "Bambu Green (10501)",
+    rgb: "#00AE42",
+    ...overrides,
+  });
+}
+
+/** A 3DFP spool of bambuFilament with what bambuSpool has left. */
+export function bambuTdSpool(overrides: Partial<TdfpSpool> = {}): TdfpSpool {
+  return tdSpool({
+    shortCode: "BBL001",
+    filamentId: 501,
+    brand: "Bambu Lab",
+    material: "PLA",
+    materialType: "Basic",
+    color: "Bambu Green (10501)",
+    rgb: "#00AE42",
+    remainingGrams: 983,
+    ...overrides,
+  });
+}

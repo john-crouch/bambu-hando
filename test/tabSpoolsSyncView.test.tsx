@@ -12,7 +12,7 @@ import type { FormValues } from "../src/tui/core/values.js";
 import { spoolsTab } from "../src/tui/tabs/spools/index.js";
 import type { SpoolsModel } from "../src/tui/tabs/spools/model.js";
 import { Frame, frameBody, Line, textWidth, theme } from "../src/tui/ui/index.js";
-import { filament } from "./syncFixtures.js";
+import { filament, link } from "./syncFixtures.js";
 import { consoleOf, makeCtx, spool } from "./tabSpoolsFixtures.js";
 import { basisOf, CLOSE, planOf, readyMsg, se, td } from "./tabSpoolsSyncFixtures.js";
 
@@ -124,6 +124,22 @@ describe.each(SIZES)("the 3DFP sync page at %ix%i", (columns, rows) => {
       expect(text).toContain("Question");
       expect(text).toContain("enter to answer");
     }
+  });
+
+  it("shows a 3DFP spool a moved link left behind as a change to clean up", () => {
+    const basis = basisOf(
+      [se("9", 300)],
+      [td("Z", 300), td("Y", 300, { externalId: "spoolease:9", bambuTagId: null })],
+    );
+    basis.book.links = [
+      link({ spoolease: "9", tdfp: "Z", tag: null, agreed: { spoolease: 300, tdfp: 300 } }),
+    ];
+    basis.book.cleanups = [{ tdfp: "Y", spoolease: "9", tag: null }];
+    const lines = page(keys(ready(ctx, readyMsg(1, basis)), ctx, "down"), ctx);
+    expectExact(lines, ctx);
+    const text = lines.join("\n");
+    expect(text).toMatch(/clean up +Y SUNLU PETG 2\.0 Vivid Yellow/);
+    if (columns >= 90 || rows >= 24) expect(text).toContain("SpoolEase ID #9 cleared");
   });
 
   it("draws the answer dialog with each answer and what the highlighted one does", () => {

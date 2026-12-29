@@ -20,6 +20,7 @@ import {
 import { derivedFilamentId } from "./sources.js";
 import { SpoolEaseClient, type SpoolEaseConnection, type SpoolRecord } from "./spoolease.js";
 import {
+  type Cleanup,
   externalIdFor,
   externalIdIsOurs,
   type FilamentLink,
@@ -120,6 +121,8 @@ export interface ImportInput {
   codes: string[];
   tdfp: TdfpSpool[];
   links: SpoolLink[];
+  /** The link book's clean-ups: a 3DFP spool one waits on isn't brought in. */
+  cleanups?: Cleanup[];
   spoolease: SpoolRecord[];
   /** The filament's full 3DFP record (the catalog's, or one call). */
   record: (filamentId: number) => Promise<TdfpFilamentDetail>;
@@ -129,6 +132,27 @@ export interface ImportInput {
 
 const linkedReason = (spooleaseId: string): string =>
   `already linked to SpoolEase spool #${spooleaseId}`;
+
+/**
+ * A 3DFP spool a moved link's failed clear left the SpoolEase ID on, while it still names it: the reason it's refused,
+ * else null. Imported, its external ID would be written over, and the record that clears the moved spool's tag from it
+ * with it. `externalId` undefined is a spool known only from an older read: the record alone refuses it, since a sync
+ * keeps one only while its spool names the ID.
+ */
+function cleanupReason(
+  code: string,
+  externalId: string | null | undefined,
+  cleanups: readonly Cleanup[],
+): string | null {
+  const cleanup = cleanups.find(
+    (each) =>
+      each.tdfp === code &&
+      (externalId === undefined || externalId === externalIdFor(each.spoolease)),
+  );
+  return cleanup
+    ? `it still names SpoolEase spool #${cleanup.spoolease} from a link an earlier sync moved: \`bambu-hando 3dfp sync\` clears that first`
+    : null;
+}
 
 /**
  * A SpoolEase spool of this filament that no link claims is likely this very spool, named apart: the reason it's
@@ -164,6 +188,11 @@ export async function prepareImport(input: ImportInput): Promise<PreparedImport>
     const linked = linkedTo.get(code);
     if (linked) {
       refused.push({ code, reason: linkedReason(linked) });
+      continue;
+    }
+    const waiting = cleanupReason(spool.shortCode, spool.externalId, input.cleanups ?? []);
+    if (waiting) {
+      refused.push({ code, reason: waiting });
       continue;
     }
     if (squash(spool.brand) === "bambulab") {
@@ -217,13 +246,16 @@ export interface DroppedItem {
 }
 
 /**
- * An import prepared earlier, checked again against the links and SpoolEase spools as they are now (another run may
- * have linked a spool, or made one of its filament, since): what prepareImport would refuse is dropped.
+ * An import prepared earlier, checked again against the links, clean-ups and SpoolEase spools as they are now (another
+ * run may have linked a spool, made one of its filament, or left a clean-up on it since): what prepareImport would
+ * refuse is dropped. The 3DFP spools aren't read again, so a clean-up record refuses its spool whatever the copy here
+ * names.
  */
 export function recheckImport(
   prepared: PreparedImport,
   links: SpoolLink[],
   spoolease: SpoolRecord[],
+  cleanups: Cleanup[],
 ): { prepared: PreparedImport; dropped: DroppedItem[] } {
   const linkedTo = new Map(links.map((link) => [link.tdfp, link.spoolease]));
   const claimed = new Set(links.map((link) => link.spoolease));
@@ -234,7 +266,8 @@ export function recheckImport(
     const linked = linkedTo.get(code);
     const reason = linked
       ? linkedReason(linked)
-      : twinReason(code, item.profile.filamentId, spoolease, claimed);
+      : (cleanupReason(code, undefined, cleanups) ??
+        twinReason(code, item.profile.filamentId, spoolease, claimed));
     if (reason) dropped.push({ item, reason });
     else items.push(item);
   }

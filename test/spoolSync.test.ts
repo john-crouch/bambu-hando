@@ -776,6 +776,65 @@ describe("applySync", () => {
     expect(result.filaments).toEqual([filamentLink()]);
   });
 
+  it("clears what a moved link left behind, and keeps the link as it is when that fails", async () => {
+    const plan = (leftBehind: string) =>
+      planSync({
+        spoolease: [sePool()],
+        // Its tag known (none): an unread one is read before the clean-up.
+        tdfp: [
+          tdSpool(),
+          tdSpool({ shortCode: leftBehind, externalId: "spoolease:1", bambuTagId: null }),
+        ],
+        links: [link()],
+        cleanups: [{ tdfp: leftBehind, spoolease: "1", tag: "04A1B2C3D4E5F6" }],
+        now: NOW,
+        filamentsFor: () => [],
+      });
+    server.spools.push(serverSpool({ short_code: "OLD001", external_id: "spoolease:1" }));
+    const cleared = await applySync(plan("OLD001"), client);
+    expect(cleared.outcomes.map((o) => [o.row.kind, o.ok])).toEqual([
+      ["linked", true],
+      ["leftover", true],
+    ]);
+    expect(server.spools.find((spool) => spool.short_code === "OLD001")?.external_id).toBeNull();
+    expect(cleared.links.map((l) => `${l.spoolease}=${l.tdfp}`)).toEqual(["1=ABC123"]);
+    expect(cleared.cleanups).toEqual([]);
+
+    const failed = await applySync(plan("GONE01"), client);
+    expect(failed.outcomes.map((o) => [o.row.kind, o.error])).toEqual([
+      ["linked", null],
+      ["leftover", "3DFilamentProfiles: Spool not found (not_found)"],
+    ]);
+    expect(failed.links.map((l) => `${l.spoolease}=${l.tdfp}`)).toEqual(["1=ABC123"]);
+    expect(failed.cleanups).toEqual([{ tdfp: "GONE01", spoolease: "1", tag: "04A1B2C3D4E5F6" }]);
+  });
+
+  it("records a moved link's clear that didn't go through, so the next sync finishes it", async () => {
+    const plan = (externalId: string | null, tag: string | null = "04A1B2C3D4E5F6") =>
+      planSync({
+        spoolease: [sePool()],
+        tdfp: [tdSpool({ shortCode: "OLD001", externalId }), tdSpool()],
+        links: [link({ tdfp: "OLD001", tag })],
+        cleanups: [{ tdfp: "ZZZ999", spoolease: "4", tag: null }],
+        choices: { link: new Map([["1", "ABC123"]]) },
+        now: NOW,
+        filamentsFor: () => [],
+      });
+    server.replies["PATCH /api/v1/my/spools"] = { status: 500, body: { error: "down" } };
+    const failed = await applySync(plan("spoolease:1"), client);
+    expect(failed.outcomes.map((o) => [o.row.kind, o.ok])).toEqual([
+      ["unlinked", false],
+      ["linked", false],
+    ]);
+    // The spool's tags as SpoolEase had them, the ones the clear was to take off.
+    expect(failed.cleanups).toEqual([{ tdfp: "OLD001", spoolease: "1", tag: "04A1B2C3D4E5F6" }]);
+    // The link left no tag there: only the ID was to go, so no tag is recorded to take off later.
+    const untagged = await applySync(plan("spoolease:1", null), client);
+    expect(untagged.cleanups).toEqual([{ tdfp: "OLD001", spoolease: "1", tag: null }]);
+    // Nothing of this spool on the old one: nothing left to clean up.
+    expect((await applySync(plan(null), client)).cleanups).toEqual([]);
+  });
+
   it("keeps a new link, without its changes, when 3DFP no longer has the spool", async () => {
     server.spools = [];
     const plan = planSync({

@@ -355,6 +355,44 @@ describe("bambu-hando 3dfp sync", () => {
     expect(tdfp.spools[0]?.external_id).toBeNull();
   });
 
+  it("clears what a moved link left on the old 3DFP spool when that update didn't go through", async () => {
+    await sync("--yes");
+    tdfp.spools.push(serverSpool({ short_code: "DEF456", remaining_grams: 1000 }));
+    tdfp.replies["PATCH /api/v1/my/spools"] = { status: 500, body: { error: "down" } };
+    expect((await sync("--yes", "--refresh", "--link", "1=DEF456")).code).toBe(1);
+    delete tdfp.replies["PATCH /api/v1/my/spools"];
+    // 3DFP's list names no tag: ABC123's is read first. Another spool's stays.
+    const abc = tdfp.spools.find((spool) => spool.short_code === "ABC123");
+    if (abc) abc.bambu_tag_id = "0BADBEEF";
+    const other = await sync("--dry-run", "--refresh");
+    expect(other.stdout).toContain("Read the tags of 1 3DFP spool (1 API call).");
+    expect(other.stdout).toContain(
+      "Clean up  ABC123 Sunlu PETG Vivid Yellow: SpoolEase ID #1 cleared, #1 is linked to DEF456 now",
+    );
+    // #1's goes.
+    if (abc) {
+      abc.bambu_tag_id = "04A1B2C3D4E5F6";
+      abc.updated_at = new Date(Date.parse(abc.updated_at) + 1000).toISOString();
+    }
+    const asked = await sync("--dry-run", "--refresh");
+    expect(asked.stdout).toContain("Read the tags of 1 3DFP spool (1 API call).");
+    expect(asked.stdout).toContain(
+      "Clean up  ABC123 Sunlu PETG Vivid Yellow: SpoolEase ID #1 and its tag cleared, #1 is linked to DEF456 now (an earlier sync's update of it didn't go through)",
+    );
+    expect(asked.stdout).not.toContain("Duplicate");
+    const before = writes().length;
+    expect((await sync("--yes")).code).toBe(0);
+    // The new link's update, sent again, and the clean-up.
+    const [sent] = writes().slice(before);
+    expect(sent?.[2]).toEqual([
+      expect.objectContaining({ short_code: "DEF456", external_id: "spoolease:1" }),
+      { short_code: "ABC123", external_id: null, bambu_tag_id: null },
+    ]);
+    expect(await savedLinks()).toMatchObject([{ spoolease: "1", tdfp: "DEF456" }]);
+    const again = await sync("--dry-run", "--refresh");
+    expect(again.stdout).not.toContain("Clean up");
+  });
+
   it("asks for a weigh when only 3DFP's weight moved since they agreed", async () => {
     await sync("--yes");
     tdfp.spools = [
@@ -372,12 +410,45 @@ describe("bambu-hando 3dfp sync", () => {
     expect(writes()).toHaveLength(before);
   });
 
+  const searches = () => tdfp.requests.filter((r) => r.path === "/api/v1/filaments");
+
+  it("searches 3DFP for a spool's line when nothing in the catalog fits it, and offers to add it", async () => {
+    tdfp.spools = [];
+    const first = await sync("--dry-run");
+    expect(first.stdout).toContain(
+      'Searched 3DFP for "Sunlu PETG", which nothing in the catalog fit (1 API call): 1 filament.\n',
+    );
+    expect(first.stdout).toContain(
+      "Add       #1 Sunlu PETG 2.0 Vivid Yellow to 3DFP as #101 Sunlu PETG Vivid Yellow at 564 g, with its tag",
+    );
+    const { code } = await sync("--yes");
+    expect(code).toBe(0);
+    expect(searches()).toHaveLength(1);
+    expect(writes()).toEqual([
+      [
+        "POST",
+        "/api/v1/my/spools",
+        {
+          filament_id: 101,
+          remaining_grams: 564,
+          bambu_tag_id: "04A1B2C3D4E5F6",
+          external_id: "spoolease:1",
+        },
+      ],
+    ]);
+  });
+
   it("offers to add a SpoolEase spool to 3DFP once the catalog knows its filament", async () => {
     tdfp.spools = [];
+    tdfp.filaments = [serverFilament({ id: 102, color: "Black", rgb: "#000000" })];
     const first = await sync("--dry-run");
     expect(first.stdout).toContain(
       'Choose    #1 Sunlu PETG 2.0 Vivid Yellow: not on 3DFP, and no catalog filament fits: find it with `bambu-hando 3dfp search --online "Sunlu PETG 2.0 Vivid Yellow"`, then --add 1=<filament>',
     );
+    expect((await sync("--dry-run")).stdout).not.toContain("Searched 3DFP");
+    expect(searches()).toHaveLength(1);
+
+    tdfp.filaments = [serverFilament()];
 
     expect(
       (await main(["3dfp", "search", "--online", "Sunlu PETG Vivid Yellow"], {
@@ -695,9 +766,7 @@ describe("bambu-hando 3dfp sync", () => {
       twins();
       const { code, stdout } = await sync("--dry-run");
       expect(code).toBe(0);
-      expect(stdout).toContain(
-        "Read the tags of 2 3DFP spools to tell them apart (2 API calls).\n",
-      );
+      expect(stdout).toContain("Read the tags of 2 3DFP spools (2 API calls).\n");
       expect(stdout).toContain(
         "Link      #1 Sunlu PETG 2.0 Vivid Yellow ↔ DEF456 Sunlu PETG Vivid Yellow (same tag)",
       );
@@ -720,7 +789,7 @@ describe("bambu-hando 3dfp sync", () => {
       const { code, stdout } = await sync("--yes");
       expect(code).toBe(0);
       expect(stdout).toContain(
-        "Tags not read: the monthly 3DFilamentProfiles API quota is used up until 2026-12-01 00:00 UTC. The spools below stay asked.\n",
+        "Tags not read: the monthly 3DFilamentProfiles API quota is used up until 2026-12-01 00:00 UTC. The spools below stay asked, and a clean-up waiting on one waits.\n",
       );
       expect(stdout).toContain("Choose    #1 Sunlu PETG 2.0 Vivid Yellow: several 3DFP spools fit");
       expect(tagReads()).toEqual([]);

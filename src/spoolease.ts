@@ -29,6 +29,7 @@ const SPOOL_COLUMNS = {
   slicerFilament: 12,
   addedTime: 13,
   consumedSinceWeight: 17,
+  dataOrigin: 19,
   assignedLocation: 21,
   actualLocation: 22,
 } as const;
@@ -59,7 +60,15 @@ export interface SpoolRecord {
   location: string;
   /** Where it belongs alone (SpoolEase's assigned location); undefined when not read. */
   assignedLocation?: string;
+  /** Where SpoolEase got the record: BAMBU_LAB_ORIGIN for a Bambu Lab tag; undefined when not read. */
+  dataOrigin?: string;
 }
+
+/** data_origin of a spool SpoolEase made from a Bambu Lab RFID tag (tag_standards.rs BAMBULAB_TAG_TYPE). */
+export const BAMBU_LAB_ORIGIN = "Bambu Lab";
+
+/** The color name SpoolEase gives a Bambu Lab tag spool its color table has no row for: no name at all. */
+export const UNNAMED_COLOR = "(Fill Color-Name Manually)";
 
 /** A row of SpoolEase's custom-filaments CSV: code,name,nozzle_temp_low,nozzle_temp_high,material. */
 export interface CustomFilament {
@@ -101,6 +110,7 @@ function spoolRecord(fields: string[]): SpoolRecord {
     addedTime: optionalInt(at(SPOOL_COLUMNS.addedTime)),
     location: at(SPOOL_COLUMNS.actualLocation) || at(SPOOL_COLUMNS.assignedLocation),
     assignedLocation: at(SPOOL_COLUMNS.assignedLocation),
+    dataOrigin: at(SPOOL_COLUMNS.dataOrigin),
   };
 }
 

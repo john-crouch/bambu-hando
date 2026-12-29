@@ -24,12 +24,13 @@ import type { SyncChoices, SyncPlan } from "../../../spoolSync.js";
 import { SyncPlanError } from "../../../spoolSync.js";
 import {
   applyPlan,
-  planReadingTags,
   planSignature,
   planWith,
+  planWithCalls,
   quotaLeft,
   readSyncBasis,
   type SyncBasis,
+  searchNoteLines,
   tagNoteLines,
 } from "../../../spoolSyncSession.js";
 import { KeyCheckError } from "../../../sync.js";
@@ -135,14 +136,14 @@ export function syncReadCmd(
       const catalog = FilamentCatalog.open();
       try {
         let dropped = false;
-        let planned: Awaited<ReturnType<typeof planReadingTags>>;
+        let planned: Awaited<ReturnType<typeof planWithCalls>>;
         try {
-          planned = await planReadingTags(api, basis, choices, catalog, new Date());
+          planned = await planWithCalls(api, basis, choices, catalog, new Date());
         } catch (err) {
           if (!(err instanceof SyncPlanError)) throw err;
           dropped = true;
           const only: SyncChoices = choices.only ? { only: choices.only } : {};
-          planned = await planReadingTags(api, basis, only, catalog, new Date());
+          planned = await planWithCalls(api, basis, only, catalog, new Date());
         }
         dispatch(
           toSpools({
@@ -152,9 +153,13 @@ export function syncReadCmd(
             plan: planned.plan,
             notes: [
               ...(basis.linkWarning ? [basis.linkWarning] : []),
+              ...searchNoteLines(planned.searches),
               ...tagNoteLines(planned.reads),
             ],
-            calls: (basis.fromCache ? 0 : 1) + (planned.reads?.calls ?? 0),
+            calls:
+              (basis.fromCache ? 0 : 1) +
+              (planned.searches?.calls ?? 0) +
+              (planned.reads?.calls ?? 0),
             quota: quotaLeft(await api.ledger.current()),
             dropped,
           }),

@@ -35,9 +35,10 @@ import {
   applyPlan,
   EVIDENCE_WHY,
   outcomeTarget,
-  planReadingTags,
+  planWithCalls,
   quotaLeft,
   readSyncBasis,
+  searchNoteLines,
   seName,
   spoolFacts,
   tagNoteLines,
@@ -69,7 +70,10 @@ Only SpoolEase's scale can set SpoolEase's weight, so when 3DFP's should win,
 the plan says to weigh the spool.
 
 A SpoolEase spool not on 3DFP is offered as a new 3DFP spool when exactly one
-filament in the local catalog fits it (see \`bambu-hando 3dfp search --online\`).
+filament in the local catalog fits it. When none does, 3DFP is searched for the
+spool's brand, material and type first (a call a page, at most 5 a run). A line
+searched to the end, or refused, waits 30 days; one cut short is searched again
+next run. So a new Bambu Lab spool is found on its own.
 A spool whose custom filament is already linked to a 3DFP filament is added as it.
 
 Nothing deleted on one side is brought back on its own. What the plan can't
@@ -78,8 +82,9 @@ for two filaments, uneven counts) it asks, naming the options that answer it;
 answers are remembered, and asked again only when what they were about changes.
 
 Options:
-  --dry-run                  Show the plan, change nothing (the 3DFP tags a plan needs
-                             are still read, a call each)
+  --dry-run                  Show the plan, change nothing (3DFP is still searched for
+                             spools nothing in the catalog fits, and the tags a plan needs
+                             read, a call each)
   --yes                      Apply without asking
   --link <id>=<code>         Link SpoolEase spool <id> to 3DFP spool <code> (repeatable)
   --add <id>=<filament>      Add SpoolEase spool <id> to 3DFP as filament <filament> (repeatable)
@@ -261,15 +266,23 @@ function evidenceLine(spool: SpoolRecord, candidates: readonly TdfpSpool[]): str
   ].join("; ");
 }
 
-function rowLines(row: SyncRow): string[] {
+/** A plan row as the plan prints it: one line, or several for a question. */
+export function rowLines(row: SyncRow): string[] {
   if (row.kind === "linked") {
     const left = remainingGrams(row.spool);
     const weight = weightText(row.weight, row.tdfp, left);
+    // A null tag is a clear: an old tag a moved link's failed clear left there.
     const written = [
-      row.patch?.bambuTagId !== undefined ? "tag" : null,
+      typeof row.patch?.bambuTagId === "string" ? "tag" : null,
       row.patch?.externalId !== undefined ? "SpoolEase ID" : null,
     ].filter(Boolean);
-    const tag = written.length ? `${written.join(" and ")} written to 3DFP` : null;
+    const tag =
+      [
+        written.length ? `${written.join(" and ")} written to 3DFP` : null,
+        row.patch?.bambuTagId === null ? "an old tag cleared from it" : null,
+      ]
+        .filter(Boolean)
+        .join(", ") || null;
     if (row.before === null) {
       const why =
         row.how === "chosen"
@@ -495,6 +508,16 @@ function rowLines(row: SyncRow): string[] {
         `${row.tdfp.shortCode} ${tdName(row.tdfp)}: set to 0 g and its SpoolEase ID cleared (an earlier sync's update of it didn't go through)`,
       ),
     ];
+  if (row.kind === "leftover") {
+    const cleared = "bambuTagId" in row.patch ? "and its tag cleared" : "cleared";
+    const now = row.of ?? "no 3DFP spool";
+    return [
+      labelled(
+        "Clean up",
+        `${row.tdfp.shortCode} ${tdName(row.tdfp)}: SpoolEase ID #${row.spoolease} ${cleared}, #${row.spoolease} is linked to ${now} now (an earlier sync's update of it didn't go through)`,
+      ),
+    ];
+  }
   return [
     labelled(
       "3DFP only",
@@ -567,12 +590,14 @@ async function planAndApply(
 
   const catalog = FilamentCatalog.open();
   let plan: SyncPlan;
-  // Spools of one filament nothing else tells apart: their 3DFP tags are read (a call each), then planned again (A2).
+  // Spools nothing in the catalog fits: 3DFP is searched for their lines (a call a page), then planned again. Spools of
+  // one filament nothing else tells apart, or a recorded clean-up's unread tag: those 3DFP tags are read (a call each),
+  // then planned again (A2).
   let tagNotes: string[];
   try {
-    const planned = await planReadingTags(api, basis, choices, catalog, new Date());
+    const planned = await planWithCalls(api, basis, choices, catalog, new Date());
     plan = planned.plan;
-    tagNotes = tagNoteLines(planned.reads);
+    tagNotes = [...searchNoteLines(planned.searches), ...tagNoteLines(planned.reads)];
   } finally {
     catalog.close();
   }

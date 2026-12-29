@@ -175,7 +175,7 @@ describe("SpoolEaseClient", () => {
     await expect(client.listSpoolFilamentIds()).rejects.toThrow("HTTP 500: db locked");
   });
 
-  it("reads spool records, with empty weights as unknown and the actual location before the assigned one", async () => {
+  it("reads spool records, with empty weights as unknown, the actual location before the assigned one, and the origin", async () => {
     server.spools.push(
       {
         id: "1",
@@ -194,6 +194,7 @@ describe("SpoolEaseClient", () => {
         // 12.5 g printed since the last weigh: a little-endian f32, base64 without padding (serialize_f32_base64).
         consumed_since_weight: "AABIQQ",
         added_time: "1761955200",
+        data_origin: "Bambu Lab",
         assigned_location: "Shelf A",
         actual_location: "AMS 1",
       },
@@ -219,6 +220,7 @@ describe("SpoolEaseClient", () => {
         addedTime: 1761955200,
         location: "AMS 1",
         assignedLocation: "Shelf A",
+        dataOrigin: "Bambu Lab",
       },
       {
         id: "2",
@@ -238,6 +240,7 @@ describe("SpoolEaseClient", () => {
         addedTime: null,
         location: "Shelf B",
         assignedLocation: "Shelf B",
+        dataOrigin: "",
       },
     ]);
   });
