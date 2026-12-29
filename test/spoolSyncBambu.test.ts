@@ -673,6 +673,42 @@ describe("pairing Bambu Lab spools by their tags", () => {
       const other = reused("33333333").rows[1];
       expect(other).toMatchObject({ kind: "leftover", patch: { externalId: null } });
       expect(other?.kind === "leftover" && "bambuTagId" in other.patch).toBe(false);
+      // So does one a SpoolEase spool holds: it's that spool's.
+      const held = nextRun("0E8161A3", {
+        spoolease: [
+          bambuSpool({ tagId: "44444444", addedTime: 999_999 }),
+          bambuSpool({ id: "9", tagId: "0E8161A3", material: "PETG", subtype: "HF" }),
+        ],
+        links: [],
+        tdfp: [bambuTdSpool({ externalId: "spoolease:7", bambuTagId: "0E8161A3" })],
+        choices: { local: new Set(["7", "9"]) },
+      }).rows.find((row) => row.kind === "leftover");
+      expect(held).toMatchObject({ patch: { externalId: null } });
+      expect(held?.kind === "leftover" && "bambuTagId" in held.patch).toBe(false);
+      // The new #7 linked to another 3DFP spool: the same.
+      const linked = nextRun("0E8161A3", {
+        spoolease: [bambuSpool({ tagId: "44444444", addedTime: 999_999 })],
+      }).rows.find((row) => row.kind === "leftover");
+      expect(linked).toMatchObject({
+        of: "BBL002",
+        patch: { externalId: null, bambuTagId: null },
+      });
+    });
+
+    it("clears the recorded tag in the update of a spool linked to the old one, though another reuses the ID", () => {
+      const row8 = nextRun("0E8161A3", {
+        spoolease: [
+          bambuSpool({ tagId: "44444444", addedTime: 999_999, material: "PETG", subtype: "HF" }),
+          bambuSpool({ id: "8", tagId: "" }),
+        ],
+        links: [],
+        tdfp: [bambuTdSpool({ externalId: "spoolease:7", bambuTagId: "0E8161A3" })],
+        choices: { local: new Set(["7"]) },
+      }).rows.find((row) => row.kind === "linked" && row.spool.id === "8");
+      expect(row8).toMatchObject({
+        tdfp: { shortCode: "BBL001" },
+        patch: { externalId: "spoolease:8", bambuTagId: null },
+      });
     });
 
     it("keeps the record while the spool still names the ID, --only or not, and drops it once it doesn't", () => {

@@ -104,7 +104,8 @@ export interface Cleanup {
   spoolease: string;
   /**
    * The SpoolEase spool's tags as SpoolEase had them (`tagId`, every side) when the clear was to take its tag off too,
-   * else null: with that spool gone from SpoolEase, a tag on the 3DFP spool is taken off only when it's one of these.
+   * else null: a tag on the 3DFP spool the spool under that ID doesn't hold now (it's gone from SpoolEase, or another
+   * spool reuses its ID) is taken off only when it's one of these.
    */
   tag: string | null;
 }

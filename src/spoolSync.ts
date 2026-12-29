@@ -1334,8 +1334,9 @@ export function planSync(input: SyncInput): SyncPlan {
   }
   // One the book recorded a moved link's failed clear of, still naming that SpoolEase spool, now linked to another, or
   // to none for good (gone from SpoolEase with no question keeping its link, or settled where it is): the ID is cleared,
-  // and the tag when it's that spool's (staleTag), once read. Only that record tells it apart from a spool another
-  // console named with the same ID. Not one another console links now, nor a used-up one, which is finished off.
+  // and the tag when it's that spool's or one the record names that no spool holds (staleTag), once read. Only that
+  // record tells it apart from a spool another console named with the same ID. Not one another console links now, nor
+  // a used-up one, which is finished off.
   const leftover = (tdfp: TdfpSpool): Extract<SyncRow, { kind: "leftover" }> | null => {
     const cleanup = cleanups.get(tdfp.shortCode);
     if (!cleanup) return null;
