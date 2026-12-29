@@ -61,7 +61,12 @@ export const tagToWrite = (spool: SpoolRecord): string | null => tagUids(spool.t
 
 /** One of the spool's tags is this one. */
 export function holdsTag(spool: SpoolRecord, tag: string | null | undefined): boolean {
-  return Boolean(tag && tagUids(spool.tagId).some((uid) => sameTag(uid, tag)));
+  return tagsHold(spool.tagId, tag);
+}
+
+/** Whether SpoolEase's tag field (`tagId`, every side) holds this tag. */
+export function tagsHold(tagId: string, tag: string | null | undefined): boolean {
+  return Boolean(tag && tagUids(tagId).some((uid) => sameTag(uid, tag)));
 }
 
 /** The tag uid 3DFP's spool list carries in the spool's properties; null when none. */

@@ -102,8 +102,11 @@ export interface LocationMapping {
 export interface Cleanup {
   tdfp: string;
   spoolease: string;
-  /** The clear was to take the spool's tag off too. */
-  tag: boolean;
+  /**
+   * The SpoolEase spool's tags as SpoolEase had them (`tagId`, every side) when the clear was to take its tag off too,
+   * else null: with that spool gone from SpoolEase, a tag on the 3DFP spool is taken off only when it's one of these.
+   */
+  tag: string | null;
 }
 
 /** What bambu-hando keeps for one 3DFP account and SpoolEase console. */
@@ -272,7 +275,7 @@ function parseCleanup(raw: unknown): Cleanup | null {
   return cleanup &&
     isText(cleanup.tdfp) &&
     isText(cleanup.spoolease) &&
-    typeof cleanup.tag === "boolean"
+    (cleanup.tag === null || isText(cleanup.tag))
     ? { tdfp: cleanup.tdfp, spoolease: cleanup.spoolease, tag: cleanup.tag }
     : null;
 }
@@ -388,14 +391,22 @@ export async function loadBook(
   };
 }
 
-/** The links of one 3DFP account and SpoolEase console; a damaged file reads as none, with a warning. */
+/**
+ * The links of one 3DFP account and SpoolEase console, with its clean-ups; a damaged file reads as none, with a
+ * warning.
+ */
 export async function loadLinks(
   path: string,
   account: string,
   console: string,
-): Promise<{ links: SpoolLink[]; warning: string | null; linkedElsewhere: Set<string> }> {
+): Promise<{
+  links: SpoolLink[];
+  cleanups: Cleanup[];
+  warning: string | null;
+  linkedElsewhere: Set<string>;
+}> {
   const { book, warning, linkedElsewhere } = await loadBook(path, account, console);
-  return { links: book.links, warning, linkedElsewhere };
+  return { links: book.links, cleanups: book.cleanups, warning, linkedElsewhere };
 }
 
 /**

@@ -287,6 +287,30 @@ describe("prepareImport", () => {
     ]);
   });
 
+  it("refuses a spool a moved link's clean-up waits on, while it still names the SpoolEase ID", async () => {
+    // Imported, its external ID would be written over, ending the record with the moved spool's tag still on it.
+    const cleanup = { tdfp: "OLD", spoolease: "7", tag: null };
+    const prepared = await prepareImport({
+      ...base,
+      codes: ["OLD", "CLEARED"],
+      tdfp: [
+        tdSpool({ shortCode: "OLD", externalId: "spoolease:7" }),
+        tdSpool({ shortCode: "CLEARED", color: "Blue", externalId: null }),
+      ],
+      links: [],
+      cleanups: [cleanup, { ...cleanup, tdfp: "CLEARED" }],
+      spoolease: [],
+    });
+    expect(prepared.items.map((item) => item.spool.shortCode)).toEqual(["CLEARED"]);
+    expect(prepared.refused).toEqual([
+      {
+        code: "OLD",
+        reason:
+          "it still names SpoolEase spool #7, linked elsewhere now: `bambu-hando 3dfp sync` clears that first",
+      },
+    ]);
+  });
+
   it("reads each filament's record once, and a spool's calibration only when it has some", async () => {
     const records = vi.fn(async () => record());
     const calibration = vi.fn(async () => ({ printTemp: 250 }));
@@ -330,12 +354,12 @@ describe("prepareImport", () => {
 
     it("keeps what nothing changed", async () => {
       const prepared = await reviewed();
-      expect(recheckImport(prepared, [], [])).toEqual({ prepared, dropped: [] });
+      expect(recheckImport(prepared, [], [], [])).toEqual({ prepared, dropped: [] });
     });
 
     it("drops a spool linked since the review, keeping the rest", async () => {
       const prepared = await reviewed();
-      const rechecked = recheckImport(prepared, [linkOf("5", "izDGMo7fU")], []);
+      const rechecked = recheckImport(prepared, [linkOf("5", "izDGMo7fU")], [], []);
       expect(rechecked.prepared.items.map((item) => item.spool.shortCode)).toEqual(["OTHER"]);
       expect(rechecked.dropped).toEqual([
         { item: prepared.items[0], reason: "already linked to SpoolEase spool #5" },
@@ -347,13 +371,29 @@ describe("prepareImport", () => {
 
     it("drops a spool whose filament got an unlinked SpoolEase spool since; a linked one doesn't count", async () => {
       const prepared = await reviewed();
-      expect(recheckImport(prepared, [linkOf("3", "ELSEWHERE")], [seSpool()]).dropped).toEqual([]);
-      const rechecked = recheckImport(prepared, [], [seSpool()]);
+      expect(recheckImport(prepared, [linkOf("3", "ELSEWHERE")], [seSpool()], []).dropped).toEqual(
+        [],
+      );
+      const rechecked = recheckImport(prepared, [], [seSpool()], []);
       expect(rechecked.dropped.map((d) => [d.item.spool.shortCode, d.reason])).toEqual([
         [
           "izDGMo7fU",
           "SpoolEase spool #3 is already this filament (Pf06dde9): link it with `bambu-hando 3dfp sync --link 3=izDGMo7fU`",
         ],
+      ]);
+    });
+
+    it("drops a spool a clean-up was recorded for since", async () => {
+      const prepared = await prepareImport({
+        ...base,
+        codes: ["izDGMo7fU"],
+        tdfp: [tdSpool({ externalId: "spoolease:7" })],
+        links: [],
+        spoolease: [],
+      });
+      const cleanup = { tdfp: "izDGMo7fU", spoolease: "7", tag: null };
+      expect(recheckImport(prepared, [], [], [cleanup]).dropped.map((d) => d.reason)).toEqual([
+        "it still names SpoolEase spool #7, linked elsewhere now: `bambu-hando 3dfp sync` clears that first",
       ]);
     });
   });

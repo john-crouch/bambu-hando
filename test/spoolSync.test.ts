@@ -786,7 +786,7 @@ describe("applySync", () => {
           tdSpool({ shortCode: leftBehind, externalId: "spoolease:1", bambuTagId: null }),
         ],
         links: [link()],
-        cleanups: [{ tdfp: leftBehind, spoolease: "1", tag: true }],
+        cleanups: [{ tdfp: leftBehind, spoolease: "1", tag: "04A1B2C3D4E5F6" }],
         now: NOW,
         filamentsFor: () => [],
       });
@@ -806,16 +806,16 @@ describe("applySync", () => {
       ["leftover", "3DFilamentProfiles: Spool not found (not_found)"],
     ]);
     expect(failed.links.map((l) => `${l.spoolease}=${l.tdfp}`)).toEqual(["1=ABC123"]);
-    expect(failed.cleanups).toEqual([{ tdfp: "GONE01", spoolease: "1", tag: true }]);
+    expect(failed.cleanups).toEqual([{ tdfp: "GONE01", spoolease: "1", tag: "04A1B2C3D4E5F6" }]);
   });
 
   it("records a moved link's clear that didn't go through, so the next sync finishes it", async () => {
-    const plan = (externalId: string | null) =>
+    const plan = (externalId: string | null, tag: string | null = "04A1B2C3D4E5F6") =>
       planSync({
         spoolease: [sePool()],
         tdfp: [tdSpool({ shortCode: "OLD001", externalId }), tdSpool()],
-        links: [link({ tdfp: "OLD001" })],
-        cleanups: [{ tdfp: "ZZZ999", spoolease: "4", tag: false }],
+        links: [link({ tdfp: "OLD001", tag })],
+        cleanups: [{ tdfp: "ZZZ999", spoolease: "4", tag: null }],
         choices: { link: new Map([["1", "ABC123"]]) },
         now: NOW,
         filamentsFor: () => [],
@@ -826,7 +826,11 @@ describe("applySync", () => {
       ["unlinked", false],
       ["linked", false],
     ]);
-    expect(failed.cleanups).toEqual([{ tdfp: "OLD001", spoolease: "1", tag: true }]);
+    // The spool's tags as SpoolEase had them, the ones the clear was to take off.
+    expect(failed.cleanups).toEqual([{ tdfp: "OLD001", spoolease: "1", tag: "04A1B2C3D4E5F6" }]);
+    // The link left no tag there: only the ID was to go, so no tag is recorded to take off later.
+    const untagged = await applySync(plan("spoolease:1", null), client);
+    expect(untagged.cleanups).toEqual([{ tdfp: "OLD001", spoolease: "1", tag: null }]);
     // Nothing of this spool on the old one: nothing left to clean up.
     expect((await applySync(plan(null), client)).cleanups).toEqual([]);
   });

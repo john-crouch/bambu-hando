@@ -40,6 +40,7 @@ describe("spool links", () => {
   it("starts with no links when there's no file", async () => {
     expect(await loadLinks(path, "acct1", "console-a")).toEqual({
       links: [],
+      cleanups: [],
       warning: null,
       linkedElsewhere: new Set(),
     });
@@ -49,6 +50,7 @@ describe("spool links", () => {
     expect(await saveLinks(path, "acct1", "console-a", [link()])).toBeNull();
     expect(await loadLinks(path, "acct1", "console-a")).toEqual({
       links: [link()],
+      cleanups: [],
       warning: null,
       linkedElsewhere: new Set(),
     });
@@ -102,6 +104,7 @@ describe("spool links", () => {
     expect(await readFile(kept ?? "", "utf-8")).toContain('"account": "acct2"');
     expect(await loadLinks(path, "acct1", "console-a")).toEqual({
       links: [link({ tdfp: "XYZ789" })],
+      cleanups: [],
       warning: null,
       linkedElsewhere: new Set(),
     });
@@ -195,8 +198,8 @@ const fullBook = (): LinkBook => ({
   ],
   locations: [{ spoolease: "Shelf A", tdfp: "Rack 1" }],
   cleanups: [
-    { tdfp: "OLD001", spoolease: "1", tag: true },
-    { tdfp: "OLD002", spoolease: "2", tag: false },
+    { tdfp: "OLD001", spoolease: "1", tag: "0E8161A3;0E5F2EA3" },
+    { tdfp: "OLD002", spoolease: "2", tag: null },
   ],
 });
 
@@ -328,10 +331,10 @@ describe("link book version 2", () => {
       cleanups: [
         ...good.cleanups,
         { tdfp: "OLD003" },
-        { tdfp: "", spoolease: "1", tag: true },
-        { tdfp: "OLD004", spoolease: "1", tag: "yes" },
+        { tdfp: "", spoolease: "1", tag: "0E8161A3" },
+        { tdfp: "OLD004", spoolease: "1", tag: true },
         // One per 3DFP spool: a second entry for one is damage.
-        { tdfp: "OLD001", spoolease: "9", tag: false },
+        { tdfp: "OLD001", spoolease: "9", tag: null },
       ],
     };
     await writeFile(path, JSON.stringify({ version: 2, books: [book] }), "utf-8");

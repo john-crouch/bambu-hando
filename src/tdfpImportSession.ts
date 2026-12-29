@@ -11,6 +11,7 @@ import type { FilamentProfilesConnection } from "./filamentProfilesConnect.js";
 import { type PresetSettings, settingsFromSpoolProfile } from "./presetSettings.js";
 import { SpoolEaseClient, type SpoolEaseConnection, type SpoolRecord } from "./spoolease.js";
 import {
+  type Cleanup,
   linksPath,
   loadBook,
   loadLinks,
@@ -34,6 +35,8 @@ export interface ImportBasis {
   /** The list came from the cache (under an hour old): no API call. */
   fromCache: boolean;
   links: SpoolLink[];
+  /** The book's clean-ups: a 3DFP spool one waits on isn't imported. */
+  cleanups: Cleanup[];
   /** The link file couldn't be read (it's set aside on the next save). */
   linkWarning: string | null;
   spoolease: SpoolRecord[];
@@ -52,11 +55,12 @@ export async function readImportBasis(
     account: api.account,
     refresh: options.refresh ?? false,
   });
-  const { links, warning } = await loadLinks(linksPath(), api.account, target.host);
+  const { links, cleanups, warning } = await loadLinks(linksPath(), api.account, target.host);
   return {
     tdfp: listed.spools,
     fromCache: listed.fromCache,
     links,
+    cleanups,
     linkWarning: warning,
     spoolease,
   };
@@ -101,6 +105,7 @@ export async function previewImport(
         codes: [spool.shortCode],
         tdfp: basis.tdfp,
         links: basis.links,
+        cleanups: basis.cleanups,
         spoolease: basis.spoolease,
         record: async (id) => {
           const record = localRecord(catalog, id, now, {}, db)?.entry.record;
@@ -141,6 +146,7 @@ export async function prepareFromApi(
       codes,
       tdfp: basis.tdfp,
       links: basis.links,
+      cleanups: basis.cleanups,
       spoolease: basis.spoolease,
       record: async (id) => {
         const found = await filamentRecord({ client: api.client, catalog, ledger: api.ledger }, id);
@@ -182,8 +188,8 @@ export async function recheckPrepared(
   await checkKey(client);
   const spoolease = await client.listSpools();
   // An unreadable link file reads as no links, so nothing linked since can be seen: the warning says so.
-  const { links, warning } = await loadLinks(linksPath(), api.account, target.host);
-  return { ...recheckImport(prepared, links, spoolease), warning };
+  const { links, cleanups, warning } = await loadLinks(linksPath(), api.account, target.host);
+  return { ...recheckImport(prepared, links, spoolease, cleanups), warning };
 }
 
 /**

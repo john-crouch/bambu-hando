@@ -21,6 +21,7 @@ import {
   pairByEvidence,
   propertiesTag,
   tagsDiffer,
+  tagsHold,
   tagsWorthReading,
   tagToWrite,
   tdfpTag,
@@ -337,7 +338,7 @@ export type SyncRow =
   | { kind: "zero"; tdfp: TdfpSpool; patch: SpoolPatch }
   /**
    * Clears what a 3DFP spool still holds of a SpoolEase spool now linked to another one (`of`): its ID, and the tag
-   * when it's that spool's or unread. An earlier sync's update of it, as the link moved, didn't go through.
+   * when it's that spool's, as read. An earlier sync's update of it, as the link moved, didn't go through.
    */
   | { kind: "leftover"; tdfp: TdfpSpool; spoolease: string; of: string; patch: SpoolPatch }
   /** A question: the 3DFP spool this one was linked to was deleted, with filament left on SpoolEase's. */
@@ -1283,10 +1284,10 @@ export function planSync(input: SyncInput): SyncPlan {
     .filter((row): row is SyncRow => row !== undefined);
   const linkedRows = spoolRows.filter((row) => row.kind === "linked");
   // Whether the tag a recorded clean-up's 3DFP spool holds goes: the moved spool's does, as read; with the moved spool
-  // gone from SpoolEase, as the failed clear meant to, but never the tag of the spool linked there now. Unread, it's
-  // undefined, and the spool is worth a read (tagReads, for the SpoolEase spool the row is of): 3DFP's list names no
-  // bambu_tag_id, and its bambu_tag_uid only ever tells a match, so neither proves what's there, and clearing a tag that
-  // isn't the spool's would undo a real one.
+  // gone from SpoolEase, when it's one the record names, but never a tag a SpoolEase spool holds: that's the spool's.
+  // Unread, it's undefined, and the spool is worth a read (tagReads, for the SpoolEase spool the row is of): 3DFP's list
+  // names no bambu_tag_id, and its bambu_tag_uid only ever tells a match, so neither proves what's there, and clearing a
+  // tag that isn't the spool's would undo a real one.
   const unreadCleanups = new Map<string, string>();
   const staleTag = (
     tdfp: TdfpSpool,
@@ -1300,7 +1301,12 @@ export function planSync(input: SyncInput): SyncPlan {
       return undefined;
     }
     if (holdsTag(of, onTdfp) && of !== moved) return false;
-    return moved ? holdsTag(moved, onTdfp) : Boolean(onTdfp) && cleanup.tag;
+    if (moved) return holdsTag(moved, onTdfp);
+    return (
+      cleanup.tag !== null &&
+      tagsHold(cleanup.tag, onTdfp) &&
+      !input.spoolease.some((spool) => holdsTag(spool, onTdfp))
+    );
   };
   // A spool linked to one a moved link's failed clear left its ID on, with no tag of its own to write there: the old
   // tag goes in the same update, else the record would fall away, once the new link's ID is written, with it still on.
@@ -1720,12 +1726,17 @@ export async function applySync(
       row.kind === "unlinked" &&
       row.reason === "replaced" &&
       row.patch?.externalId === null
-    )
+    ) {
+      // The tags the moved spool has, the ones the clear was to take off.
+      const moved = plan.rows.find(
+        (each) => each.kind === "linked" && each.spool.id === row.link.spoolease,
+      );
       cleanups.push({
         tdfp: row.link.tdfp,
         spoolease: row.link.spoolease,
-        tag: "bambuTagId" in row.patch,
+        tag: "bambuTagId" in row.patch && moved?.kind === "linked" ? moved.spool.tagId : null,
       });
+    }
   return {
     links,
     filaments: recordFilamentLinks(plan.filaments, [...filaments.values()]),

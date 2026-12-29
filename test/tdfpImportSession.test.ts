@@ -26,6 +26,7 @@ import {
   prepareFromApi,
   previewImport,
   readImportBasis,
+  recheckPrepared,
   saveImportLinks,
 } from "../src/tdfpImportSession.js";
 import { installBambuStudio } from "./bambuStudioSetup.js";
@@ -187,6 +188,37 @@ describe("tdfpImportSession", () => {
     } finally {
       catalog.close();
     }
+  });
+
+  it("reads the book's clean-ups, and previews and rechecks a spool one waits on as refused", async () => {
+    tdfp.spools = tdfp.spools.map((spool) =>
+      spool.short_code === "acme1" ? { ...spool, external_id: "spoolease:7" } : spool,
+    );
+    const cleanup = { tdfp: "acme1", spoolease: "7", tag: null };
+    await saveBook(linksPath(), api.account, target.host, { cleanups: [cleanup] });
+    const basis = await readImportBasis(api, target);
+    expect(basis.cleanups).toEqual([cleanup]);
+    const catalog = FilamentCatalog.open(join(home, "catalog.sqlite"));
+    try {
+      catalog.saveRecord(20, await api.client.getFilament(20), NOW);
+      const preview = await previewImport(basis, catalog, NOW);
+      expect(preview.rows.find((row) => row.spool.shortCode === "acme1")?.refusal).toMatch(
+        /still names SpoolEase spool #7/,
+      );
+    } finally {
+      catalog.close();
+    }
+    // A review made with the record refuses it too, before reading anything for it.
+    const refusing = await prepareFromApi(api, await readImportBasis(api, target), ["acme1"]);
+    expect(refusing.prepared.items).toEqual([]);
+    expect(refusing.prepared.refused[0]?.reason).toMatch(/still names SpoolEase spool #7/);
+    // A review made before the record, checked again under the lock.
+    await saveBook(linksPath(), api.account, target.host, { cleanups: [] });
+    const { prepared } = await prepareFromApi(api, await readImportBasis(api, target), ["acme1"]);
+    expect(prepared.items.map((item) => item.spool.shortCode)).toEqual(["acme1"]);
+    await saveBook(linksPath(), api.account, target.host, { cleanups: [cleanup] });
+    const rechecked = await recheckPrepared(api, target, prepared);
+    expect(rechecked.dropped.map((d) => d.item.spool.shortCode)).toEqual(["acme1"]);
   });
 
   it("says a SpoolEase spool of the same filament that no link claims is already there", async () => {
